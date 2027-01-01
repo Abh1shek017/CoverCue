@@ -11,6 +11,8 @@ import '../../../core/widgets/covercue_button.dart';
 import '../../../core/widgets/covercue_card.dart';
 import '../../../core/widgets/section_header.dart';
 import '../../../core/widgets/status_badge.dart';
+import '../../../shared/models/enums.dart';
+import '../../scanner/application/document_processing_controller.dart';
 
 /// Phase 1 foundation shell showcasing Espresso & Warm Gold theming,
 /// translucent gradient card slabs, offline fonts, Hive CE status,
@@ -26,6 +28,9 @@ class FoundationShellScreen extends ConsumerWidget {
     final networkAsync = ref.watch(networkStatusProvider);
     final storage = ref.watch(localStorageServiceProvider);
     final firebase = ref.watch(firebaseBootstrapProvider);
+    final recentDocs = storage.isInitialized
+        ? ref.watch(documentRepositoryProvider).getAllDocuments()
+        : const [];
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final isOnline = networkAsync.value ?? false;
@@ -220,14 +225,14 @@ class FoundationShellScreen extends ConsumerWidget {
                         ),
                         const SizedBox(height: AppSpacing.md),
                         Text(
-                          'Phase 1 foundation ready',
+                          'Scan & query policies',
                           style: textTheme.headlineMedium?.copyWith(
                             color: Colors.white,
                           ),
                         ),
                         const SizedBox(height: AppSpacing.sm),
                         Text(
-                          'Espresso & Warm Gold palette with translucent gradient card slabs, bundled Manrope & Inter fonts, Hive CE storage, and GoRouter navigation.',
+                          'Capture multi-page policy documents offline with ML Kit OCR, index passages locally, and verify every AI answer with page highlights.',
                           style: textTheme.bodyMedium?.copyWith(
                             color: Colors.white.withValues(alpha: 0.84),
                           ),
@@ -240,11 +245,75 @@ class FoundationShellScreen extends ConsumerWidget {
                             foregroundColor: const Color(0xFF1E1A18),
                           ),
                           icon: const Icon(Icons.document_scanner_outlined),
-                          label: const Text('Scan Document (Phase 2)'),
+                          label: const Text('Scan Document'),
                         ),
                       ],
                     ),
                   ),
+                  if (recentDocs.isNotEmpty) ...[
+                    const SizedBox(height: AppSpacing.xl),
+                    SectionHeader(
+                      title: 'Recent Documents (${recentDocs.length})',
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                    for (final doc in recentDocs.take(5)) ...[
+                      CoverCueCard(
+                        padding: const EdgeInsets.all(AppSpacing.md),
+                        onTap: () => context.push(
+                          doc.processingStatus == ProcessingStatus.ready
+                              ? AppRoutes.documentDetailPath(doc.id)
+                              : AppRoutes.processingPath(doc.id),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 42,
+                              height: 42,
+                              decoration: BoxDecoration(
+                                color: colors.highlight.withValues(alpha: 0.6),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: const Icon(
+                                Icons.description_outlined,
+                                color: Color(0xFF1E1A18),
+                                size: 20,
+                              ),
+                            ),
+                            const SizedBox(width: AppSpacing.md),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    doc.title,
+                                    style: textTheme.titleSmall,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '${doc.documentType.label} · ${doc.pageCount} page${doc.pageCount == 1 ? '' : 's'}',
+                                    style: textTheme.bodySmall,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            StatusBadge(
+                              label: doc.processingStatus.label,
+                              tone: doc.processingStatus ==
+                                      ProcessingStatus.ready
+                                  ? StatusBadgeTone.success
+                                  : (doc.processingStatus ==
+                                          ProcessingStatus.failed
+                                      ? StatusBadgeTone.danger
+                                      : StatusBadgeTone.warning),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: AppSpacing.sm),
+                    ],
+                  ],
                   const SizedBox(height: AppSpacing.xl),
                   const SectionHeader(title: 'Runtime Status'),
                   const SizedBox(height: AppSpacing.sm),
@@ -273,7 +342,7 @@ class FoundationShellScreen extends ConsumerWidget {
                           icon: Icons.shield_outlined,
                           title: 'Firebase',
                           value: firebase.isConfigured
-                              ? 'Configured'
+                              ? (firebase.projectId ?? 'Connected')
                               : 'Local Demo Mode',
                         ),
                       ],

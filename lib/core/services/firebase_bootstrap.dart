@@ -1,3 +1,8 @@
+import 'dart:io';
+
+import 'package:firebase_app_check/firebase_app_check.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 
 /// Describes whether Firebase has been configured for this build.
@@ -8,34 +13,93 @@ enum FirebaseBackendMode {
 
 /// Safe Firebase initialization boundary.
 ///
-/// While the Firebase project is being created (`firebase_options.dart` not yet
-/// generated via `flutterfire configure`), this cleanly activates
+/// On Android, `Firebase.initializeApp()` reads `android/app/google-services.json`
+/// through the Google Services Gradle plugin — zero API keys in Dart source.
+/// On platforms without native Firebase config, this gracefully activates
 /// [FirebaseBackendMode.localDemoMode] without crashing or faking cloud sync.
 class FirebaseBootstrap {
   FirebaseBackendMode _mode = FirebaseBackendMode.localDemoMode;
   String? _statusMessage;
+  String? _projectId;
+  String? _userId;
+  bool _appCheckActivated = false;
 
   FirebaseBackendMode get mode => _mode;
   bool get isConfigured => _mode == FirebaseBackendMode.configured;
+  bool get isAppCheckActivated => _appCheckActivated;
+  bool get isSignedIn => _userId != null && _userId!.isNotEmpty;
+  String? get projectId => _projectId;
+  String? get currentUserId => _userId;
+
   String get statusLabel => switch (_mode) {
         FirebaseBackendMode.localDemoMode => 'Local Demo Mode',
         FirebaseBackendMode.configured => 'Firebase Connected',
       };
+
   String get statusDetail =>
       _statusMessage ??
       'Firebase project not linked yet. Local storage and offline architecture are active.';
 
   Future<void> initialize() async {
-    // Once `flutterfire configure` generates `lib/firebase_options.dart`:
-    // 1. Initialize Firebase with DefaultFirebaseOptions.currentPlatform.
-    // 2. Activate FirebaseAppCheck (AndroidDebugProvider in debug, Play Integrity in release).
-    // 3. Sign in anonymously via FirebaseAuth.
-    // 4. Set `_mode = FirebaseBackendMode.configured`.
-    _mode = FirebaseBackendMode.localDemoMode;
-    _statusMessage =
-        'Waiting for firebase_options.dart (run flutterfire configure once the Firebase project is ready).';
-    if (kDebugMode) {
-      debugPrint('CoverCue: Running in Local Demo Mode.');
+    if (kIsWeb || !Platform.isAndroid) {
+      _mode = FirebaseBackendMode.localDemoMode;
+      _statusMessage =
+          'Firebase native config is linked for Android. Add iOS/Web options via flutterfire configure when needed.';
+      return;
+    }
+
+    try {
+      final app = Firebase.apps.isEmpty
+          ? await Firebase.initializeApp()
+          : Firebase.app();
+      _projectId = app.options.projectId;
+      _mode = FirebaseBackendMode.configured;
+
+      try {
+        await FirebaseAppCheck.instance.activate(
+          providerAndroid: kDebugMode
+              ? const AndroidDebugProvider()
+              : const AndroidPlayIntegrityProvider(),
+        );
+        _appCheckActivated = true;
+      } catch (e) {
+        if (kDebugMode) {
+          debugPrint('CoverCue: App Check activation skipped/failed: $e');
+        }
+      }
+
+      try {
+        final auth = FirebaseAuth.instance;
+        final existing = auth.currentUser;
+        if (existing != null) {
+          _userId = existing.uid;
+        } else {
+          final cred = await auth.signInAnonymously();
+          _userId = cred.user?.uid;
+        }
+      } catch (e) {
+        // Offline launch or Anonymous Auth not yet enabled in Console — never crash.
+        if (kDebugMode) {
+          debugPrint('CoverCue: Anonymous sign-in skipped/failed: $e');
+        }
+      }
+
+      _statusMessage = isSignedIn
+          ? 'Connected to $_projectId (anonymous session active).'
+          : 'Connected to $_projectId (offline or Anonymous Auth not enabled yet).';
+
+      if (kDebugMode) {
+        debugPrint(
+          'CoverCue: Firebase initialized ($_projectId, appCheck=$_appCheckActivated, uid=${_userId ?? "none"}).',
+        );
+      }
+    } catch (e) {
+      _mode = FirebaseBackendMode.localDemoMode;
+      _statusMessage =
+          'Could not initialize Firebase ($e). Continuing in Local Demo Mode.';
+      if (kDebugMode) {
+        debugPrint('CoverCue: Firebase init failed, using Local Demo Mode: $e');
+      }
     }
   }
 }

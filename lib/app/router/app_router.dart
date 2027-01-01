@@ -3,6 +3,10 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/widgets/phase_placeholder_screen.dart';
+import '../../features/ai_assistant/presentation/ai_assistant_screen.dart';
+import '../../features/documents/presentation/document_detail_screen.dart';
+import '../../features/scanner/presentation/document_processing_screen.dart';
+import '../../features/scanner/presentation/scanner_screen.dart';
 import '../../features/shell/presentation/foundation_shell_screen.dart';
 import 'app_routes.dart';
 
@@ -27,24 +31,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.scan,
         name: 'scan',
-        builder: (context, state) => const PhasePlaceholderScreen(
-          title: 'Document Scanner',
-          description:
-              'Native ML Kit document scanning & multi-page capture arrives in Phase 2.',
-          icon: Icons.document_scanner_outlined,
-        ),
+        builder: (context, state) => const ScannerScreen(),
       ),
       GoRoute(
         path: AppRoutes.processing,
         name: 'processing',
         builder: (context, state) {
           final documentId = state.pathParameters['documentId'] ?? '';
-          return PhasePlaceholderScreen(
-            title: 'Processing',
-            description:
-                '5-stage scan, optimize, OCR, and chunking pipeline for "$documentId" arrives in Phase 2.',
-            icon: Icons.auto_awesome_motion_outlined,
-          );
+          return DocumentProcessingScreen(documentId: documentId);
         },
       ),
       GoRoute(
@@ -62,13 +56,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         name: 'documentDetail',
         builder: (context, state) {
           final documentId = state.pathParameters['documentId'] ?? '';
-          final page = state.uri.queryParameters['page'];
+          final pageParam = state.uri.queryParameters['page'];
           final highlight = state.uri.queryParameters['highlight'];
-          return PhasePlaceholderScreen(
-            title: 'Document Detail',
-            description:
-                'Viewer for "$documentId"${page != null ? " (page $page)" : ""}${highlight != null ? " [highlight: $highlight]" : ""} arrives in Phase 2.',
-            icon: Icons.description_outlined,
+          return DocumentDetailScreen(
+            documentId: documentId,
+            initialPage: pageParam == null ? null : int.tryParse(pageParam),
+            highlightChunkId: highlight,
           );
         },
       ),
@@ -77,12 +70,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         name: 'documentChat',
         builder: (context, state) {
           final documentId = state.pathParameters['documentId'] ?? '';
-          return PhasePlaceholderScreen(
-            title: 'AI Assistant',
-            description:
-                'Grounded policy Q&A with clickable citations for "$documentId" arrives in Phase 2.',
-            icon: Icons.forum_outlined,
-          );
+          return AiAssistantScreen(documentId: documentId);
         },
       ),
       GoRoute(

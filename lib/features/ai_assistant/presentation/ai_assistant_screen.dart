@@ -1,0 +1,418 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../app/router/app_routes.dart';
+import '../../../app/theme/app_colors.dart';
+import '../../../app/theme/app_theme.dart';
+import '../../../core/providers/core_providers.dart';
+import '../../../core/widgets/covercue_backdrop.dart';
+import '../../../core/widgets/covercue_card.dart';
+import '../../../core/widgets/empty_state_view.dart';
+import '../../../core/widgets/status_badge.dart';
+import '../../../shared/models/enums.dart';
+import '../../scanner/application/document_processing_controller.dart';
+import '../application/chat_controller.dart';
+import '../domain/models/chat_models.dart';
+import 'source_references_sheet.dart';
+
+/// Screen 7: Document-scoped AI Assistant chat with verified citations,
+/// suggested questions, honest offline/unconfigured states, and retry support.
+class AiAssistantScreen extends ConsumerStatefulWidget {
+  const AiAssistantScreen({
+    required this.documentId,
+    super.key,
+  });
+
+  final String documentId;
+
+  @override
+  ConsumerState<AiAssistantScreen> createState() => _AiAssistantScreenState();
+}
+
+class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
+  final _inputController = TextEditingController();
+  final _scrollController = ScrollController();
+
+  static const List<String> _suggestedQuestions = [
+    'What is the total sum insured or coverage limit?',
+    'List the key exclusions mentioned in this policy.',
+    'When does this policy expire or renew?',
+    'How do I file a claim under this policy?',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      if (!mounted) return;
+      ref.read(chatControllerProvider.notifier).loadForDocument(widget.documentId);
+    });
+  }
+
+  @override
+  void dispose() {
+    _inputController.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send([String? preset]) async {
+    final text = (preset ?? _inputController.text).trim();
+    if (text.isEmpty) return;
+    _inputController.clear();
+
+    await ref.read(chatControllerProvider.notifier).askQuestion(
+          documentId: widget.documentId,
+          rawQuestion: text,
+        );
+
+    if (!mounted) return;
+    Future.delayed(const Duration(milliseconds: 120), () {
+      if (_scrollController.hasClients) {
+        _scrollController.animateTo(
+          _scrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    final textTheme = Theme.of(context).textTheme;
+    final doc =
+        ref.watch(documentRepositoryProvider).getDocument(widget.documentId);
+    final chatState = ref.watch(chatControllerProvider)[widget.documentId];
+    final isOnline = ref.watch(networkStatusProvider).value ?? false;
+    final firebase = ref.watch(firebaseBootstrapProvider);
+
+    final messages = chatState?.messages ?? const <ChatMessage>[];
+    final isSending = chatState?.isSending ?? false;
+
+    if (doc == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('AI Assistant')),
+        body: CoverCueBackdrop(
+          child: EmptyStateView(
+            icon: Icons.forum_outlined,
+            title: 'No document loaded',
+            message:
+                'Scan and process a policy document first to ask grounded questions about it.',
+            actionLabel: 'Scan Document',
+            onAction: () => context.pushReplacement(AppRoutes.scan),
+          ),
+        ),
+      );
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          doc.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Open document',
+            onPressed: () => context.push(
+              AppRoutes.documentDetailPath(widget.documentId),
+            ),
+            icon: const Icon(Icons.description_outlined),
+          ),
+        ],
+      ),
+      body: CoverCueBackdrop(
+        child: SafeArea(
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.pagePadding,
+                  vertical: AppSpacing.xs,
+                ),
+                child: Wrap(
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.xs,
+                  children: [
+                    StatusBadge(
+                      label: isOnline ? 'Online' : 'Waiting for connection',
+                      tone: isOnline
+                          ? StatusBadgeTone.success
+                          : StatusBadgeTone.warning,
+                      icon: isOnline
+                          ? Icons.wifi_rounded
+                          : Icons.wifi_off_rounded,
+                    ),
+                    StatusBadge(
+                      label: firebase.statusLabel,
+                      tone: firebase.isConfigured
+                          ? StatusBadgeTone.success
+                          : StatusBadgeTone.info,
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: messages.isEmpty
+                    ? ListView(
+                        padding: const EdgeInsets.all(AppSpacing.pagePadding),
+                        children: [
+                          CoverCueCard(
+                            variant: CoverCueCardVariant.heroSlab,
+                            padding: const EdgeInsets.all(AppSpacing.xl),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Ask anything about this policy',
+                                  style: textTheme.titleLarge?.copyWith(
+                                    color: Colors.white,
+                                  ),
+                                ),
+                                const SizedBox(height: AppSpacing.xs),
+                                Text(
+                                  'Every answer is verified against your scanned passages with clickable citations.',
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: Colors.white.withValues(alpha: 0.84),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.lg),
+                          Text('Suggested questions', style: textTheme.labelMedium),
+                          const SizedBox(height: AppSpacing.sm),
+                          for (final q in _suggestedQuestions) ...[
+                            CoverCueCard(
+                              padding: const EdgeInsets.all(AppSpacing.md),
+                              onTap: () => _send(q),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(q, style: textTheme.bodyMedium),
+                                  ),
+                                  Icon(
+                                    Icons.north_east_rounded,
+                                    size: 16,
+                                    color: colors.secondary,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: AppSpacing.sm),
+                          ],
+                        ],
+                      )
+                    : ListView.separated(
+                        controller: _scrollController,
+                        padding: const EdgeInsets.all(AppSpacing.pagePadding),
+                        itemCount: messages.length + (isSending ? 1 : 0),
+                        separatorBuilder: (_, _) =>
+                            const SizedBox(height: AppSpacing.md),
+                        itemBuilder: (context, index) {
+                          if (index == messages.length) {
+                            return const _ThinkingBubble();
+                          }
+                          final message = messages[index];
+                          return _MessageBubble(
+                            message: message,
+                            onRetry: () => ref
+                                .read(chatControllerProvider.notifier)
+                                .retryMessage(
+                                  documentId: widget.documentId,
+                                  failedMessage: message,
+                                ),
+                          );
+                        },
+                      ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(AppSpacing.pagePadding),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _inputController,
+                        textInputAction: TextInputAction.send,
+                        minLines: 1,
+                        maxLines: 3,
+                        onSubmitted: (_) => _send(),
+                        decoration: const InputDecoration(
+                          hintText: 'Ask a question about this policy...',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    IconButton.filled(
+                      onPressed: isSending ? null : () => _send(),
+                      style: IconButton.styleFrom(
+                        backgroundColor: colors.buttonBackground,
+                        foregroundColor: colors.buttonForeground,
+                        minimumSize: const Size(52, 52),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      icon: const Icon(Icons.arrow_upward_rounded),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MessageBubble extends StatelessWidget {
+  const _MessageBubble({
+    required this.message,
+    required this.onRetry,
+  });
+
+  final ChatMessage message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    final textTheme = Theme.of(context).textTheme;
+    final isUser = message.role == ChatRole.user;
+
+    if (isUser) {
+      return Align(
+        alignment: Alignment.centerRight,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 300),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: colors.buttonBackground,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(AppSpacing.md),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    message.content,
+                    style: textTheme.bodyMedium?.copyWith(
+                      color: colors.buttonForeground,
+                    ),
+                  ),
+                  if (message.status == ChatMessageStatus.queuedOffline) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'Waiting for connection',
+                      style: textTheme.labelSmall?.copyWith(
+                        color: colors.secondary,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 340),
+        child: CoverCueCard(
+          borderColor: message.status == ChatMessageStatus.failed
+              ? colors.warning.withValues(alpha: 0.45)
+              : null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(message.content, style: textTheme.bodyMedium),
+              if (message.evidenceNote != null &&
+                  message.evidenceNote!.isNotEmpty) ...[
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  message.evidenceNote!,
+                  style: textTheme.bodySmall,
+                ),
+              ],
+              if (message.sources.isNotEmpty) ...[
+                const SizedBox(height: AppSpacing.md),
+                Row(
+                  children: [
+                    Text(
+                      'Sources (${message.sources.length})',
+                      style: textTheme.labelMedium,
+                    ),
+                    const Spacer(),
+                    if (message.sources.length > 1)
+                      TextButton(
+                        onPressed: () => showSourceReferencesSheet(
+                          context,
+                          references: message.sources,
+                        ),
+                        child: const Text('View all'),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.xs),
+                SourceReferenceCard(reference: message.sources.first),
+              ],
+              if (message.status == ChatMessageStatus.failed) ...[
+                const SizedBox(height: AppSpacing.sm),
+                TextButton.icon(
+                  onPressed: onRetry,
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: const Text('Retry'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ThinkingBubble extends StatelessWidget {
+  const _ThinkingBubble();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: CoverCueCard(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.lg,
+          vertical: AppSpacing.md,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: colors.secondary,
+              ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            Text(
+              'Checking scanned passages...',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -1,11 +1,26 @@
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../constants/app_constants.dart';
 import '../errors/app_exception.dart';
+
+class SavedPageMedia {
+  const SavedPageMedia({
+    required this.imagePath,
+    required this.thumbnailPath,
+    required this.width,
+    required this.height,
+  });
+
+  final String imagePath;
+  final String thumbnailPath;
+  final int width;
+  final int height;
+}
 
 /// Handles disk storage for scanned document pages and thumbnails inside the
 /// app documents directory (`covercue_media/<documentId>/`).
@@ -83,6 +98,76 @@ class FileStorageService {
     } catch (e) {
       throw StorageException(
         'Failed to delete local files for document "$documentId".',
+        cause: e,
+      );
+    }
+  }
+
+  /// Copies a scanned image into `covercue_media/<documentId>/page_<n>.jpg`,
+  /// decodes its exact dimensions, and generates a lightweight thumbnail
+  /// (`thumb_<n>.png`) for smooth Dashboard/Library scrolling.
+  Future<SavedPageMedia> persistScannedPage({
+    required String documentId,
+    required int pageNumber,
+    required String sourcePath,
+    int thumbnailWidth = 360,
+  }) async {
+    final normalizedPath = sourcePath.startsWith('file://')
+        ? Uri.parse(sourcePath).toFilePath()
+        : sourcePath;
+    final sourceFile = File(normalizedPath);
+    if (!await sourceFile.exists()) {
+      throw StorageException(
+        'Scanned image could not be read from "$sourcePath".',
+      );
+    }
+
+    try {
+      final bytes = await sourceFile.readAsBytes();
+      final pageFile = await writeDocumentBytesAtomic(
+        documentId: documentId,
+        fileName: 'page_$pageNumber.jpg',
+        bytes: bytes,
+      );
+
+      // Decode dimensions and generate resized thumbnail using dart:ui.
+      final fullCodec = await ui.instantiateImageCodec(bytes);
+      final fullFrame = await fullCodec.getNextFrame();
+      final width = fullFrame.image.width;
+      final height = fullFrame.image.height;
+      fullFrame.image.dispose();
+      fullCodec.dispose();
+
+      final thumbCodec = await ui.instantiateImageCodec(
+        bytes,
+        targetWidth: width > thumbnailWidth ? thumbnailWidth : width,
+      );
+      final thumbFrame = await thumbCodec.getNextFrame();
+      final thumbData =
+          await thumbFrame.image.toByteData(format: ui.ImageByteFormat.png);
+      thumbFrame.image.dispose();
+      thumbCodec.dispose();
+
+      var thumbPath = pageFile.path;
+      if (thumbData != null) {
+        final thumbFile = await writeDocumentBytesAtomic(
+          documentId: documentId,
+          fileName: 'thumb_$pageNumber.png',
+          bytes: thumbData.buffer.asUint8List(),
+        );
+        thumbPath = thumbFile.path;
+      }
+
+      return SavedPageMedia(
+        imagePath: pageFile.path,
+        thumbnailPath: thumbPath,
+        width: width,
+        height: height,
+      );
+    } catch (e) {
+      if (e is StorageException) rethrow;
+      throw StorageException(
+        'Failed to optimize page $pageNumber for document "$documentId".',
         cause: e,
       );
     }

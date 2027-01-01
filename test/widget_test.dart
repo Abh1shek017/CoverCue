@@ -20,7 +20,7 @@ void main() {
 
     expect(find.text(AppConstants.appName), findsOneWidget);
     expect(AppConstants.appTagline, isEmpty);
-    expect(find.text('Phase 1 foundation ready'), findsOneWidget);
+    expect(find.text('Scan & query policies'), findsOneWidget);
     expect(find.text('Local Demo Mode'), findsWidgets);
     expect(find.text('Light · Espresso & Gold'), findsOneWidget);
 
