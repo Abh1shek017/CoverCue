@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
@@ -5,6 +7,8 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/errors/app_exception.dart';
 import '../../../core/providers/core_providers.dart';
 import '../../../shared/models/enums.dart';
+import '../../offline/application/offline_providers.dart';
+import '../../offline/domain/models/sync_operation.dart';
 import '../../scanner/application/document_processing_controller.dart';
 import '../data/firebase_ai_repository.dart';
 import '../data/hive_chat_repository.dart';
@@ -66,6 +70,17 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
   DocumentChatState loadForDocument(String documentId) {
     final existing = state[documentId];
     if (existing != null) return existing;
+    return reloadFromStorage(documentId);
+  }
+
+  /// Refreshes in-memory chat state from Hive CE (called after background sync).
+  DocumentChatState reloadFromStorage(String documentId) {
+    final storage = ref.read(localStorageServiceProvider);
+    if (!storage.isInitialized) {
+      final empty = DocumentChatState(documentId: documentId);
+      state = {...state, documentId: empty};
+      return empty;
+    }
 
     final chatRepo = ref.read(chatRepositoryProvider);
     final conversation = chatRepo.getLatestConversationForDocument(documentId);
@@ -73,10 +88,12 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
         ? const <ChatMessage>[]
         : chatRepo.getMessages(conversation.id);
 
+    final current = state[documentId];
     final loaded = DocumentChatState(
       documentId: documentId,
       conversation: conversation,
       messages: messages,
+      isSending: current?.isSending ?? false,
     );
     state = {...state, documentId: loaded};
     return loaded;
@@ -104,6 +121,8 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
 
     final docRepo = ref.read(documentRepositoryProvider);
     final chatRepo = ref.read(chatRepositoryProvider);
+    final queueRepo = ref.read(syncQueueRepositoryProvider);
+    final cloudSync = ref.read(cloudSyncSourceProvider);
     final doc = docRepo.getDocument(documentId);
     if (doc == null) {
       _setState(
@@ -129,16 +148,30 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
       await chatRepo.saveConversation(conversation);
     }
 
-    final isOnline =
-        await ref.read(connectivityServiceProvider).hasNetworkInterface();
+    if (cloudSync.isAvailable) {
+      await queueRepo.enqueue(
+        SyncOperation(
+          id: 'sync_conv_${conversation.id}',
+          operationType: SyncOperationType.upsertConversation,
+          entityId: conversation.id,
+          payloadJson: jsonEncode({'documentId': documentId}),
+          status: SyncOperationStatus.pending,
+          createdAt: now,
+        ),
+      );
+    }
 
+    final reachable =
+        await ref.read(connectivityServiceProvider).hasReachableInternet();
+
+    final userMessageId = _uuid.v4();
     final userMessage = ChatMessage(
-      id: _uuid.v4(),
+      id: userMessageId,
       conversationId: conversation.id,
       role: ChatRole.user,
       content: question,
       createdAt: now,
-      status: isOnline
+      status: reachable
           ? ChatMessageStatus.completed
           : ChatMessageStatus.queuedOffline,
     );
@@ -150,13 +183,20 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
       current.copyWith(
         conversation: conversation,
         messages: updatedMessages,
-        isSending: isOnline,
+        isSending: reachable,
         clearError: true,
       ),
     );
 
-    if (!isOnline) {
-      // Honest offline behavior — Phase 3 wires SyncCoordinator auto-flush.
+    if (!reachable) {
+      // Persist queued question with deterministic idempotency key so
+      // reconnect/launch/resume auto-sync runs it strictly once.
+      await _enqueueOfflineQuestion(
+        documentId: documentId,
+        conversationId: conversation.id,
+        userMessageId: userMessageId,
+        question: question,
+      );
       return;
     }
 
@@ -164,6 +204,7 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
       documentId: documentId,
       documentTitle: doc.title,
       conversationId: conversation.id,
+      userMessageId: userMessageId,
       question: question,
     );
   }
@@ -178,15 +219,13 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
       return;
     }
 
-    // Find preceding user question if retrying an assistant error message.
     var question = failedMessage.content;
+    var userMessageId = failedMessage.id;
     if (failedMessage.role == ChatRole.assistant) {
       final idx = current.messages.indexWhere((m) => m.id == failedMessage.id);
-      if (idx > 0) {
-        final prev = current.messages[idx - 1];
-        if (prev.role == ChatRole.user) {
-          question = prev.content;
-        }
+      if (idx > 0 && current.messages[idx - 1].role == ChatRole.user) {
+        question = current.messages[idx - 1].content;
+        userMessageId = current.messages[idx - 1].id;
       }
     }
 
@@ -199,6 +238,7 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
       documentId: documentId,
       documentTitle: doc.title,
       conversationId: current.conversation!.id,
+      userMessageId: userMessageId,
       question: question,
       replaceMessageId:
           failedMessage.role == ChatRole.assistant ? failedMessage.id : null,
@@ -209,16 +249,20 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
     required String documentId,
     required String documentTitle,
     required String conversationId,
+    required String userMessageId,
     required String question,
     String? replaceMessageId,
   }) async {
     final docRepo = ref.read(documentRepositoryProvider);
     final chatRepo = ref.read(chatRepositoryProvider);
+    final queueRepo = ref.read(syncQueueRepositoryProvider);
+    final cloudSync = ref.read(cloudSyncSourceProvider);
     final retriever = ref.read(passageRetrieverProvider);
     final ai = ref.read(aiRepositoryProvider);
 
     final chunks = docRepo.getChunks(documentId);
     final relevant = retriever.retrieve(query: question, chunks: chunks);
+    final assistantId = replaceMessageId ?? 'ans_$userMessageId';
 
     try {
       final result = await ai.answerQuestion(
@@ -229,7 +273,7 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
       );
 
       final assistantMessage = ChatMessage(
-        id: replaceMessageId ?? _uuid.v4(),
+        id: assistantId,
         conversationId: conversationId,
         role: ChatRole.assistant,
         content: result.answer,
@@ -240,9 +284,46 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
       );
       await chatRepo.saveMessage(assistantMessage);
       _upsertLocalMessage(documentId, assistantMessage, isSending: false);
+
+      if (cloudSync.isAvailable) {
+        await queueRepo.enqueue(
+          SyncOperation(
+            id: 'sync_msg_$assistantId',
+            operationType: SyncOperationType.upsertMessage,
+            entityId: assistantId,
+            payloadJson: jsonEncode({
+              'documentId': documentId,
+              'conversationId': conversationId,
+              'messageId': assistantId,
+            }),
+            status: SyncOperationStatus.pending,
+            createdAt: DateTime.now(),
+          ),
+        );
+      }
+    } on NetworkException catch (e) {
+      // Real network failure/timeout: honestly queue the user message for retry.
+      final userMsg = chatRepo
+          .getMessages(conversationId)
+          .where((m) => m.id == userMessageId)
+          .firstOrNull;
+      if (userMsg != null) {
+        final queued = userMsg.copyWith(
+          status: ChatMessageStatus.queuedOffline,
+          errorMessage: e.message,
+        );
+        await chatRepo.saveMessage(queued);
+        _upsertLocalMessage(documentId, queued, isSending: false);
+      }
+      await _enqueueOfflineQuestion(
+        documentId: documentId,
+        conversationId: conversationId,
+        userMessageId: userMessageId,
+        question: question,
+      );
     } on FirebaseNotConfiguredException catch (e) {
       final infoMessage = ChatMessage(
-        id: replaceMessageId ?? _uuid.v4(),
+        id: assistantId,
         conversationId: conversationId,
         role: ChatRole.assistant,
         content: e.message,
@@ -257,7 +338,7 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
     } catch (e) {
       final msg = e.toString().replaceFirst(RegExp(r'^[A-Za-z]+:\s*'), '');
       final errorMessage = ChatMessage(
-        id: replaceMessageId ?? _uuid.v4(),
+        id: assistantId,
         conversationId: conversationId,
         role: ChatRole.assistant,
         content: 'Could not generate an answer right now.',
@@ -268,6 +349,29 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
       await chatRepo.saveMessage(errorMessage);
       _upsertLocalMessage(documentId, errorMessage, isSending: false);
     }
+  }
+
+  Future<void> _enqueueOfflineQuestion({
+    required String documentId,
+    required String conversationId,
+    required String userMessageId,
+    required String question,
+  }) async {
+    await ref.read(syncQueueRepositoryProvider).enqueue(
+          SyncOperation(
+            id: 'sync_ai_$userMessageId',
+            operationType: SyncOperationType.aiQuestion,
+            entityId: userMessageId,
+            payloadJson: jsonEncode({
+              'documentId': documentId,
+              'conversationId': conversationId,
+              'userMessageId': userMessageId,
+              'question': question,
+            }),
+            status: SyncOperationStatus.pending,
+            createdAt: DateTime.now(),
+          ),
+        );
   }
 
   void _upsertLocalMessage(

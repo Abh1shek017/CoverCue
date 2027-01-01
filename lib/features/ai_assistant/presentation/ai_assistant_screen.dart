@@ -11,6 +11,8 @@ import '../../../core/widgets/covercue_card.dart';
 import '../../../core/widgets/empty_state_view.dart';
 import '../../../core/widgets/status_badge.dart';
 import '../../../shared/models/enums.dart';
+import '../../offline/data/sync_coordinator.dart';
+import '../../offline/presentation/sync_status_banner.dart';
 import '../../scanner/application/document_processing_controller.dart';
 import '../application/chat_controller.dart';
 import '../domain/models/chat_models.dart';
@@ -66,6 +68,7 @@ class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
           documentId: widget.documentId,
           rawQuestion: text,
         );
+    ref.read(syncCoordinatorProvider.notifier).refreshCounts();
 
     if (!mounted) return;
     Future.delayed(const Duration(milliseconds: 120), () {
@@ -156,6 +159,7 @@ class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
                   ],
                 ),
               ),
+              const SyncStatusBanner(),
               Expanded(
                 child: messages.isEmpty
                     ? ListView(
@@ -308,11 +312,22 @@ class _MessageBubble extends StatelessWidget {
                   ),
                   if (message.status == ChatMessageStatus.queuedOffline) ...[
                     const SizedBox(height: 6),
-                    Text(
-                      'Waiting for connection',
-                      style: textTheme.labelSmall?.copyWith(
-                        color: colors.secondary,
-                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.schedule_rounded,
+                          size: 13,
+                          color: colors.secondary,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Waiting for connection',
+                          style: textTheme.labelSmall?.copyWith(
+                            color: colors.secondary,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ],

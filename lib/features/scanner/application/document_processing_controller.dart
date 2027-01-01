@@ -6,6 +6,8 @@ import '../../../core/providers/core_providers.dart';
 import '../../../shared/models/enums.dart';
 import '../../documents/data/hive_document_repository.dart';
 import '../../documents/domain/models/document_models.dart';
+import '../../offline/application/offline_providers.dart';
+import '../../offline/domain/models/sync_operation.dart';
 import '../data/mlkit_ocr_data_source.dart';
 import '../data/mlkit_scanner_data_source.dart';
 import '../data/text_chunker.dart';
@@ -320,14 +322,29 @@ class DocumentProcessingController extends Notifier<Map<String, ProcessingState>
         ..add(ProcessingStatus.indexing)
         ..add(ProcessingStatus.ready);
 
-      // Stage 5: Ready
+      // Stage 5: Ready (queue optional Firestore metadata backup if signed in)
+      final canCloudSync = ref.read(cloudSyncSourceProvider).isAvailable;
       doc = doc.copyWith(
         processingStatus: ProcessingStatus.ready,
+        syncStatus: canCloudSync ? SyncStatus.pendingSync : SyncStatus.localOnly,
         updatedAt: DateTime.now(),
         clearError: true,
         clearFailedStage: true,
       );
       await repo.saveDocument(doc);
+
+      if (canCloudSync) {
+        await ref.read(syncQueueRepositoryProvider).enqueue(
+              SyncOperation(
+                id: 'sync_doc_${doc.id}',
+                operationType: SyncOperationType.upsertDocument,
+                entityId: doc.id,
+                payloadJson: '{}',
+                status: SyncOperationStatus.pending,
+                createdAt: DateTime.now(),
+              ),
+            );
+      }
 
       _setState(
         documentId,
