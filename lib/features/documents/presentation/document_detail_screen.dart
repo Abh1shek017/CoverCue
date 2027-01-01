@@ -13,12 +13,13 @@ import '../../../core/widgets/covercue_button.dart';
 import '../../../core/widgets/covercue_card.dart';
 import '../../../core/widgets/empty_state_view.dart';
 import '../../../core/widgets/status_badge.dart';
+import '../../../shared/models/enums.dart';
 import '../../scanner/application/document_processing_controller.dart';
 import '../domain/models/document_models.dart';
 
 /// Screen 6: Document Detail viewer with `InteractiveViewer` pinch-to-zoom,
-/// page switcher, extracted text tab with copy, and normalized bounding-box
-/// highlight overlay for citation jumps (`?page=N&highlight=<chunkId>`).
+/// smooth page switcher, metadata panel, extracted text tab with copy, and
+/// pulsing normalized bounding-box highlight overlay for citation jumps.
 class DocumentDetailScreen extends ConsumerStatefulWidget {
   const DocumentDetailScreen({
     required this.documentId,
@@ -36,14 +37,23 @@ class DocumentDetailScreen extends ConsumerStatefulWidget {
       _DocumentDetailScreenState();
 }
 
-class _DocumentDetailScreenState extends ConsumerState<DocumentDetailScreen> {
+class _DocumentDetailScreenState extends ConsumerState<DocumentDetailScreen>
+    with SingleTickerProviderStateMixin {
   late int _selectedPageNumber;
   bool _showExtractedText = false;
+  late final AnimationController _pulseController;
 
   @override
   void initState() {
     super.initState();
     _selectedPageNumber = widget.initialPage ?? 1;
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    );
+    if (widget.highlightChunkId != null) {
+      _pulseController.repeat(reverse: true);
+    }
   }
 
   @override
@@ -53,6 +63,76 @@ class _DocumentDetailScreenState extends ConsumerState<DocumentDetailScreen> {
         widget.initialPage != oldWidget.initialPage) {
       _selectedPageNumber = widget.initialPage!;
     }
+    if (widget.highlightChunkId != null && !_pulseController.isAnimating) {
+      _pulseController.repeat(reverse: true);
+    } else if (widget.highlightChunkId == null && _pulseController.isAnimating) {
+      _pulseController.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulseController.dispose();
+    super.dispose();
+  }
+
+  void _showMetadataSheet(DocumentRecord doc, int chunkCount) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: context.appColors.background,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        final textTheme = Theme.of(ctx).textTheme;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(AppSpacing.pagePadding),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Document Details', style: textTheme.titleLarge),
+                const SizedBox(height: AppSpacing.md),
+                CoverCueCard(
+                  child: Column(
+                    children: [
+                      _MetaRow(label: 'Title', value: doc.title),
+                      const Divider(height: AppSpacing.lg),
+                      _MetaRow(label: 'Category', value: doc.documentType.label),
+                      const Divider(height: AppSpacing.lg),
+                      _MetaRow(label: 'Pages', value: '${doc.pageCount}'),
+                      const Divider(height: AppSpacing.lg),
+                      _MetaRow(
+                        label: 'Indexed Passages',
+                        value: '$chunkCount',
+                      ),
+                      const Divider(height: AppSpacing.lg),
+                      _MetaRow(
+                        label: 'Status',
+                        value: doc.processingStatus.label,
+                      ),
+                      const Divider(height: AppSpacing.lg),
+                      _MetaRow(
+                        label: 'Sync State',
+                        value: doc.syncStatus.label,
+                      ),
+                      if (doc.isDemoData) ...[
+                        const Divider(height: AppSpacing.lg),
+                        const _MetaRow(
+                          label: 'Data Source',
+                          value: 'Fictional DEMO DATA',
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -108,6 +188,11 @@ class _DocumentDetailScreenState extends ConsumerState<DocumentDetailScreen> {
         ),
         actions: [
           IconButton(
+            tooltip: 'Document metadata',
+            onPressed: () => _showMetadataSheet(doc, chunks.length),
+            icon: const Icon(Icons.info_outline_rounded),
+          ),
+          IconButton(
             tooltip: _showExtractedText ? 'Show page image' : 'Show text',
             onPressed: () =>
                 setState(() => _showExtractedText = !_showExtractedText),
@@ -135,13 +220,22 @@ class _DocumentDetailScreenState extends ConsumerState<DocumentDetailScreen> {
                       tone: StatusBadgeTone.info,
                     ),
                     const SizedBox(width: AppSpacing.sm),
+                    if (doc.isDemoData) ...[
+                      const StatusBadge(
+                        label: 'DEMO DATA',
+                        tone: StatusBadgeTone.warning,
+                      ),
+                      const SizedBox(width: AppSpacing.sm),
+                    ],
                     StatusBadge(
-                      label: doc.processingStatus.label,
-                      tone: StatusBadgeTone.success,
+                      label: doc.syncStatus.label,
+                      tone: doc.syncStatus == SyncStatus.synced
+                          ? StatusBadgeTone.success
+                          : StatusBadgeTone.neutral,
                     ),
                     const Spacer(),
                     Text(
-                      '${pages.length} page${pages.length == 1 ? '' : 's'}',
+                      '${pages.length}p',
                       style: textTheme.bodySmall,
                     ),
                   ],
@@ -221,15 +315,21 @@ class _DocumentDetailScreenState extends ConsumerState<DocumentDetailScreen> {
                         title: 'No pages yet',
                         message: 'Run processing to generate document pages.',
                       )
-                    : _showExtractedText
-                        ? _ExtractedTextView(
-                            page: activePage,
-                            highlightedText: highlightedChunk?.content,
-                          )
-                        : _ZoomablePageView(
-                            page: activePage,
-                            highlightBox: highlightedChunk?.boundingBox,
-                          ),
+                    : AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 220),
+                        child: _showExtractedText
+                            ? _ExtractedTextView(
+                                key: ValueKey('text_${activePage.pageNumber}'),
+                                page: activePage,
+                                highlightedText: highlightedChunk?.content,
+                              )
+                            : _ZoomablePageView(
+                                key: ValueKey('img_${activePage.pageNumber}'),
+                                page: activePage,
+                                highlightBox: highlightedChunk?.boundingBox,
+                                pulse: _pulseController,
+                              ),
+                      ),
               ),
               Padding(
                 padding: const EdgeInsets.all(AppSpacing.pagePadding),
@@ -249,14 +349,42 @@ class _DocumentDetailScreenState extends ConsumerState<DocumentDetailScreen> {
   }
 }
 
+class _MetaRow extends StatelessWidget {
+  const _MetaRow({required this.label, required this.value});
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return Row(
+      children: [
+        Expanded(child: Text(label, style: textTheme.bodySmall)),
+        Flexible(
+          child: Text(
+            value,
+            style: textTheme.titleSmall,
+            textAlign: TextAlign.end,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _ZoomablePageView extends StatelessWidget {
   const _ZoomablePageView({
     required this.page,
+    required this.pulse,
+    super.key,
     this.highlightBox,
   });
 
   final DocumentPage page;
   final List<double>? highlightBox;
+  final Animation<double> pulse;
 
   @override
   Widget build(BuildContext context) {
@@ -293,12 +421,25 @@ class _ZoomablePageView extends StatelessWidget {
                               ),
                       ),
                       if (highlightBox != null && highlightBox!.length == 4)
-                        CustomPaint(
-                          painter: _CitationHighlightPainter(
-                            box: highlightBox!,
-                            fillColor: colors.citationOverlay,
-                            strokeColor: colors.secondary,
-                          ),
+                        AnimatedBuilder(
+                          animation: pulse,
+                          builder: (context, _) {
+                            final alphaScale = 0.75 + (pulse.value * 0.25);
+                            return CustomPaint(
+                              painter: _CitationHighlightPainter(
+                                box: highlightBox!,
+                                fillColor: colors.citationOverlay.withValues(
+                                  alpha:
+                                      (colors.citationOverlay.a * alphaScale)
+                                          .clamp(0.0, 1.0),
+                                ),
+                                strokeColor: colors.secondary.withValues(
+                                  alpha: (0.65 + pulse.value * 0.35)
+                                      .clamp(0.0, 1.0),
+                                ),
+                              ),
+                            );
+                          },
                         ),
                     ],
                   ),
@@ -319,7 +460,7 @@ class _CitationHighlightPainter extends CustomPainter {
     required this.strokeColor,
   });
 
-  final List<double> box; // [ymin, xmin, ymax, xmax] normalized 0..1
+  final List<double> box;
   final Color fillColor;
   final Color strokeColor;
 
@@ -340,7 +481,7 @@ class _CitationHighlightPainter extends CustomPainter {
       Paint()
         ..color = strokeColor
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2,
+        ..strokeWidth = 2.2,
     );
   }
 
@@ -355,6 +496,7 @@ class _CitationHighlightPainter extends CustomPainter {
 class _ExtractedTextView extends StatelessWidget {
   const _ExtractedTextView({
     required this.page,
+    super.key,
     this.highlightedText,
   });
 

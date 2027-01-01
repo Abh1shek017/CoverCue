@@ -1,32 +1,35 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:material_ui/material_ui.dart';
 
-import '../../core/widgets/phase_placeholder_screen.dart';
+import '../../core/providers/core_providers.dart';
 import '../../features/ai_assistant/presentation/ai_assistant_screen.dart';
+import '../../features/dashboard/presentation/home_dashboard_screen.dart';
 import '../../features/documents/presentation/document_detail_screen.dart';
+import '../../features/documents/presentation/documents_library_screen.dart';
+import '../../features/onboarding/presentation/onboarding_screen.dart';
 import '../../features/scanner/presentation/document_processing_screen.dart';
 import '../../features/scanner/presentation/scanner_screen.dart';
-import '../../features/shell/presentation/foundation_shell_screen.dart';
+import '../../features/settings/presentation/settings_screen.dart';
 import 'app_routes.dart';
 
 final appRouterProvider = Provider<GoRouter>((ref) {
+  final storage = ref.read(localStorageServiceProvider);
+  final shouldShowOnboarding =
+      storage.isInitialized && !storage.hasSeenOnboarding;
+
   return GoRouter(
-    initialLocation: AppRoutes.dashboard,
+    initialLocation:
+        shouldShowOnboarding ? AppRoutes.onboarding : AppRoutes.dashboard,
     routes: [
       GoRoute(
         path: AppRoutes.onboarding,
         name: 'onboarding',
-        builder: (context, state) => const PhasePlaceholderScreen(
-          title: 'Onboarding',
-          description: 'Welcome flow will be built in Phase 4.',
-          icon: Icons.waving_hand_outlined,
-        ),
+        builder: (context, state) => const OnboardingScreen(),
       ),
       GoRoute(
         path: AppRoutes.dashboard,
         name: 'dashboard',
-        builder: (context, state) => const FoundationShellScreen(),
+        builder: (context, state) => const HomeDashboardScreen(),
       ),
       GoRoute(
         path: AppRoutes.scan,
@@ -44,12 +47,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.documents,
         name: 'documents',
-        builder: (context, state) => const PhasePlaceholderScreen(
-          title: 'Documents Library',
-          description:
-              'Search, category filters, and status badges arrive in Phase 4.',
-          icon: Icons.folder_outlined,
-        ),
+        builder: (context, state) => const DocumentsLibraryScreen(),
       ),
       GoRoute(
         path: AppRoutes.documentDetail,
@@ -76,12 +74,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.settings,
         name: 'settings',
-        builder: (context, state) => const PhasePlaceholderScreen(
-          title: 'Settings',
-          description:
-              'Theme controls, storage stats, sync status, and Firebase mode arrive in Phase 4.',
-          icon: Icons.settings_outlined,
-        ),
+        builder: (context, state) => const SettingsScreen(),
       ),
     ],
   );
