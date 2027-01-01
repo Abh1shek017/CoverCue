@@ -21,8 +21,7 @@ import '../../offline/data/sync_coordinator.dart';
 import '../../offline/presentation/sync_status_banner.dart';
 
 /// Screen 2: Home Dashboard with greeting, scan hero slab, quick actions,
-/// recent documents (thumbnails + status badges), and a preserved collapsible
-/// Developer Debug card (requested to remain enabled for now).
+/// and recent documents (thumbnails + status badges + delete).
 class HomeDashboardScreen extends ConsumerStatefulWidget {
   const HomeDashboardScreen({super.key});
 
@@ -32,7 +31,6 @@ class HomeDashboardScreen extends ConsumerStatefulWidget {
 }
 
 class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
-  bool _debugExpanded = true;
   bool _loadingDemo = false;
 
   String _greeting() {
@@ -40,6 +38,35 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
     if (hour < 12) return 'Good morning';
     if (hour < 17) return 'Good afternoon';
     return 'Good evening';
+  }
+
+  Future<void> _confirmDeleteDocument(DocumentRecord doc) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete document?'),
+        content: Text(
+          'This removes "${doc.title}", its local page images, extracted text, chat history, and any queued sync items.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(
+              'Delete',
+              style: TextStyle(color: ctx.appColors.danger),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true) {
+      await ref.read(documentsListProvider.notifier).deleteDocument(doc.id);
+    }
   }
 
   Future<void> _loadDemo() async {
@@ -62,11 +89,7 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
     final colors = context.appColors;
     final textTheme = Theme.of(context).textTheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final themeMode = ref.watch(themeModeProvider);
     final isOnline = ref.watch(networkStatusProvider).value ?? false;
-    final storage = ref.watch(localStorageServiceProvider);
-    final firebase = ref.watch(firebaseBootstrapProvider);
-    final syncState = ref.watch(syncCoordinatorProvider);
     final docs = ref.watch(documentsListProvider);
     final latestReadyDoc = docs
         .where((d) => d.processingStatus == ProcessingStatus.ready)
@@ -89,21 +112,13 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
                 // Header
                 Row(
                   children: [
-                    Container(
-                      width: 42,
-                      height: 42,
-                      decoration: BoxDecoration(
-                        color:
-                            isDark ? const Color(0xFF2B211E) : colors.primary,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: colors.secondary.withValues(alpha: 0.35),
-                        ),
-                      ),
-                      child: Icon(
-                        Icons.folder_copy_outlined,
-                        color: isDark ? colors.primary : colors.highlight,
-                        size: 22,
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Image.asset(
+                        'assets/icon/covercue_mark.png',
+                        width: 42,
+                        height: 42,
+                        fit: BoxFit.cover,
                       ),
                     ),
                     const SizedBox(width: AppSpacing.md),
@@ -259,105 +274,18 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
                         );
                         ref.read(documentsListProvider.notifier).refresh();
                       },
+                      trailing: IconButton(
+                        tooltip: 'Delete document',
+                        onPressed: () => _confirmDeleteDocument(doc),
+                        icon: Icon(
+                          Icons.delete_outline_rounded,
+                          color: colors.textMuted,
+                          size: 20,
+                        ),
+                      ),
                     ),
                     const SizedBox(height: AppSpacing.sm),
                   ],
-                const SizedBox(height: AppSpacing.xl),
-                // Developer Debug Panel (intentionally retained per user request)
-                CoverCueCard(
-                  padding: const EdgeInsets.all(AppSpacing.md),
-                  borderColor: colors.secondary.withValues(alpha: 0.35),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      InkWell(
-                        onTap: () =>
-                            setState(() => _debugExpanded = !_debugExpanded),
-                        borderRadius: BorderRadius.circular(10),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.developer_mode_rounded,
-                              size: 18,
-                              color: colors.secondary,
-                            ),
-                            const SizedBox(width: AppSpacing.sm),
-                            Expanded(
-                              child: Text(
-                                'Developer Debug Status',
-                                style: textTheme.titleSmall,
-                              ),
-                            ),
-                            Icon(
-                              _debugExpanded
-                                  ? Icons.expand_less_rounded
-                                  : Icons.expand_more_rounded,
-                              color: colors.textMuted,
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (_debugExpanded) ...[
-                        const SizedBox(height: AppSpacing.md),
-                        Wrap(
-                          spacing: AppSpacing.sm,
-                          runSpacing: AppSpacing.sm,
-                          children: [
-                            StatusBadge(
-                              label: isOnline ? 'Online' : 'Offline',
-                              tone: isOnline
-                                  ? StatusBadgeTone.success
-                                  : StatusBadgeTone.warning,
-                            ),
-                            StatusBadge(
-                              label: firebase.statusLabel,
-                              tone: firebase.isConfigured
-                                  ? StatusBadgeTone.success
-                                  : StatusBadgeTone.info,
-                            ),
-                            StatusBadge(
-                              label: storage.isInitialized
-                                  ? 'Local DB Ready'
-                                  : 'Memory Shell',
-                              tone: storage.isInitialized
-                                  ? StatusBadgeTone.success
-                                  : StatusBadgeTone.neutral,
-                            ),
-                          ],
-                        ),
-                        const Divider(height: AppSpacing.lg),
-                        _DebugRow(
-                          label: 'Theme Mode',
-                          value: switch (themeMode) {
-                            ThemeMode.light => 'Light · Espresso & Gold',
-                            ThemeMode.dark => 'Dark · Espresso & Gold',
-                            ThemeMode.system => 'System',
-                          },
-                        ),
-                        const SizedBox(height: 6),
-                        _DebugRow(
-                          label: 'Hive CE Boxes',
-                          value: storage.isInitialized
-                              ? '${AppConstants.allBoxes.length} open'
-                              : 'Not initialized',
-                        ),
-                        const SizedBox(height: 6),
-                        _DebugRow(
-                          label: 'Firebase',
-                          value: firebase.isConfigured
-                              ? (firebase.projectId ?? 'Connected')
-                              : 'Local Demo Mode',
-                        ),
-                        const SizedBox(height: 6),
-                        _DebugRow(
-                          label: 'Sync Queue',
-                          value:
-                              '${syncState.pendingCount} pending · ${syncState.failedCount} failed',
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
               ],
             ),
           ),
@@ -520,28 +448,6 @@ class _QuickActionTile extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _DebugRow extends StatelessWidget {
-  const _DebugRow({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.appColors;
-    final textTheme = Theme.of(context).textTheme;
-    return Row(
-      children: [
-        Expanded(child: Text(label, style: textTheme.bodySmall)),
-        Text(
-          value,
-          style: textTheme.labelMedium?.copyWith(color: colors.textPrimary),
-        ),
-      ],
     );
   }
 }

@@ -34,4 +34,8 @@ abstract final class AppConstants {
   // Input / request limits
   static const int maxQuestionLength = 600;
   static const Duration aiRequestTimeout = Duration(seconds: 30);
+
+  // Cloud metadata backup is disabled (100% local-first storage).
+  // The sync queue is reserved strictly for offline AI questions.
+  static const bool enableCloudBackup = false;
 }

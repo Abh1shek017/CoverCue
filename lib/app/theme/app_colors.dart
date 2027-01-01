@@ -53,7 +53,7 @@ class AppColors extends ThemeExtension<AppColors> {
     buttonForeground: Color(0xFFFFFFFF),
     secondary: Color(0xFFB88228), // Restrained warm gold
     highlight: Color(0xFFF6E6B8), // Citation highlight
-    citationOverlay: Color(0xCCF6E6B8), // Translucent warm gold highlighter
+    citationOverlay: Color(0x4DF6DC8E), // ~30% translucent warm gold highlighter
     textPrimary: Color(0xFF1E1A18), // Headings, answers, policy values
     textMuted: Color(0xFF706863), // Subtitles, metadata, timestamps
     success: Color(0xFF47694A),

@@ -35,6 +35,7 @@ class SourceReferenceCard extends StatelessWidget {
                   reference.documentId,
                   page: reference.pageNumber,
                   highlightChunkId: reference.chunkId,
+                  quote: reference.quotedText,
                 ),
               ),
       child: Column(
@@ -139,6 +140,7 @@ Future<void> showSourceReferencesSheet(
                             ref.documentId,
                             page: ref.pageNumber,
                             highlightChunkId: ref.chunkId,
+                            quote: ref.quotedText,
                           ),
                         );
                       },

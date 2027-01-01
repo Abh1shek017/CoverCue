@@ -50,6 +50,8 @@ dependencies:
   cloud_firestore: ^7.3.0
   firebase_ai: ^5.3.0
   firebase_app_check: ^0.5.3
+  flutter_image_compress: ^2.5.2
+  permission_handler: ^12.0.1
 
 dev_dependencies:
   flutter_test:
@@ -73,10 +75,8 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
-  # To add assets to your application, add an assets section, like this:
-  # assets:
-  #   - images/a_dot_burr.jpeg
-  #   - images/a_dot_ham.jpeg
+  assets:
+    - assets/icon/
 
   # Bundled fonts for reliable offline typography from first launch.
   fonts:

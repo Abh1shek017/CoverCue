@@ -71,8 +71,15 @@ class TextChunker {
       final trimmed = line.text.trim();
       final heading = _inferHeading(line);
 
-      // Flush cleanly when a new policy section heading starts.
-      if (heading != null && bufferLines.isNotEmpty && bufferLength > 60) {
+      // Flush cleanly when a new policy section heading starts or when there is
+      // a large vertical blank gap (e.g. separating body text from a page footer).
+      final hasLargeGap = bufferLines.isNotEmpty &&
+          bufferLines.last.boundingBox.length == 4 &&
+          line.boundingBox.length == 4 &&
+          (line.boundingBox[0] - bufferLines.last.boundingBox[2]) > 0.08;
+      if ((heading != null || hasLargeGap) &&
+          bufferLines.isNotEmpty &&
+          (bufferLength > 60 || hasLargeGap)) {
         flush();
         bufferLines = <OcrLineBox>[];
         bufferLength = 0;

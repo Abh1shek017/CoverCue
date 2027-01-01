@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:covercue/core/errors/app_exception.dart';
 import 'package:covercue/core/services/connectivity_service.dart';
 import 'package:covercue/core/services/local_storage_service.dart';
 import 'package:covercue/features/ai_assistant/data/hive_chat_repository.dart';
@@ -285,4 +286,115 @@ void main() {
     expect(docRepo.getDocument('d2')!.syncStatus, SyncStatus.synced);
     expect(cloudSync.syncedDocIds, ['d2']);
   });
+
+  test('cancelAllActive removes pending and failed ops while preserving completed',
+      () async {
+    final now = DateTime.now();
+    await queueRepo.enqueue(
+      SyncOperation(
+        id: 'op_done',
+        operationType: SyncOperationType.upsertDocument,
+        entityId: 'd_done',
+        payloadJson: '{}',
+        status: SyncOperationStatus.completed,
+        createdAt: now,
+      ),
+    );
+    await queueRepo.enqueue(
+      SyncOperation(
+        id: 'op_pending',
+        operationType: SyncOperationType.upsertDocument,
+        entityId: 'd_pending',
+        payloadJson: '{}',
+        status: SyncOperationStatus.pending,
+        createdAt: now,
+      ),
+    );
+    await queueRepo.enqueue(
+      SyncOperation(
+        id: 'op_doc_ai',
+        operationType: SyncOperationType.aiQuestion,
+        entityId: 'u_msg',
+        payloadJson: '{"documentId":"d_delete","question":"q"}',
+        status: SyncOperationStatus.failed,
+        createdAt: now,
+      ),
+    );
+
+    await queueRepo.removeForDocument('d_delete');
+    expect(queueRepo.getById('op_doc_ai'), isNull);
+    expect(queueRepo.getById('op_pending'), isNotNull);
+
+    await queueRepo.cancelAllActive();
+    expect(queueRepo.getById('op_pending'), isNull);
+    expect(queueRepo.getById('op_done')?.status, SyncOperationStatus.completed);
+  });
+
+  test('CloudSyncConfigurationException stops automatic retry loops', () async {
+    final now = DateTime.now();
+    await docRepo.saveDocument(
+      DocumentRecord(
+        id: 'd_cfg',
+        userId: 'u',
+        title: 'Home Policy',
+        filePath: '/tmp/home.jpg',
+        documentType: DocumentType.home,
+        isDemoData: false,
+        createdAt: now,
+        updatedAt: now,
+        processingStatus: ProcessingStatus.ready,
+        syncStatus: SyncStatus.pendingSync,
+        pageCount: 1,
+      ),
+    );
+    await queueRepo.enqueue(
+      SyncOperation(
+        id: 'sync_doc_d_cfg',
+        operationType: SyncOperationType.upsertDocument,
+        entityId: 'd_cfg',
+        payloadJson: '{}',
+        status: SyncOperationStatus.pending,
+        createdAt: now,
+      ),
+    );
+
+    final cfgEngine = SyncEngine(
+      queueRepo: queueRepo,
+      documentRepo: docRepo,
+      chatRepo: chatRepo,
+      retriever: const LocalPassageRetriever(),
+      aiRepo: aiRepo,
+      cloudSync: _FailingConfigCloudSync(),
+      connectivity: _FakeConnectivity(online: true),
+    );
+
+    final summary = await cfgEngine.flush();
+    expect(summary.failedCount, 1);
+    final op = queueRepo.getById('sync_doc_d_cfg');
+    expect(op?.status, SyncOperationStatus.failed);
+    expect(op?.retryCount, HiveSyncQueueRepository.defaultMaxRetries);
+    expect(queueRepo.getEligible(), isEmpty);
+    expect(docRepo.getDocument('d_cfg'), isNotNull);
+  });
+}
+
+class _FailingConfigCloudSync implements CloudSyncSource {
+  @override
+  bool get isAvailable => true;
+
+  @override
+  Future<void> upsertDocument(DocumentRecord document) async {
+    throw const CloudSyncConfigurationException(
+      'Firestore not ready (not-found). Data stays saved locally.',
+    );
+  }
+
+  @override
+  Future<void> upsertConversation(ChatConversation conversation) async {}
+
+  @override
+  Future<void> upsertMessage({
+    required String documentId,
+    required ChatMessage message,
+  }) async {}
 }

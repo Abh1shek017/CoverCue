@@ -23,6 +23,8 @@ class FirebaseBootstrap {
   String? _projectId;
   String? _userId;
   bool _appCheckActivated = false;
+  String? _appCheckError;
+  String? _authError;
 
   FirebaseBackendMode get mode => _mode;
   bool get isConfigured => _mode == FirebaseBackendMode.configured;
@@ -30,6 +32,8 @@ class FirebaseBootstrap {
   bool get isSignedIn => _userId != null && _userId!.isNotEmpty;
   String? get projectId => _projectId;
   String? get currentUserId => _userId;
+  String? get appCheckError => _appCheckError;
+  String? get authError => _authError;
 
   String get statusLabel => switch (_mode) {
         FirebaseBackendMode.localDemoMode => 'Local Demo Mode',
@@ -49,9 +53,19 @@ class FirebaseBootstrap {
     }
 
     try {
-      final app = Firebase.apps.isEmpty
-          ? await Firebase.initializeApp()
-          : Firebase.app();
+      FirebaseApp app;
+      try {
+        app = Firebase.apps.isEmpty
+            ? await Firebase.initializeApp()
+            : Firebase.app();
+      } on FirebaseException catch (e) {
+        if (e.code == 'duplicate-app') {
+          app = Firebase.app();
+        } else {
+          rethrow;
+        }
+      }
+
       _projectId = app.options.projectId;
       _mode = FirebaseBackendMode.configured;
 
@@ -62,7 +76,9 @@ class FirebaseBootstrap {
               : const AndroidPlayIntegrityProvider(),
         );
         _appCheckActivated = true;
+        _appCheckError = null;
       } catch (e) {
+        _appCheckError = e.toString();
         if (kDebugMode) {
           debugPrint('CoverCue: App Check activation skipped/failed: $e');
         }
@@ -77,7 +93,9 @@ class FirebaseBootstrap {
           final cred = await auth.signInAnonymously();
           _userId = cred.user?.uid;
         }
+        _authError = null;
       } catch (e) {
+        _authError = e.toString();
         // Offline launch or Anonymous Auth not yet enabled in Console — never crash.
         if (kDebugMode) {
           debugPrint('CoverCue: Anonymous sign-in skipped/failed: $e');
@@ -86,7 +104,7 @@ class FirebaseBootstrap {
 
       _statusMessage = isSignedIn
           ? 'Connected to $_projectId (anonymous session active).'
-          : 'Connected to $_projectId (offline or Anonymous Auth not enabled yet).';
+          : 'Connected to $_projectId (Auth: ${_authError ?? "not signed in"}).';
 
       if (kDebugMode) {
         debugPrint(
@@ -95,8 +113,7 @@ class FirebaseBootstrap {
       }
     } catch (e) {
       _mode = FirebaseBackendMode.localDemoMode;
-      _statusMessage =
-          'Could not initialize Firebase ($e). Continuing in Local Demo Mode.';
+      _statusMessage = 'Firebase init failed: $e';
       if (kDebugMode) {
         debugPrint('CoverCue: Firebase init failed, using Local Demo Mode: $e');
       }

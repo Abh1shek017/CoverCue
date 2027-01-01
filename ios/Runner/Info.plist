@@ -24,6 +24,10 @@
 	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>NSCameraUsageDescription</key>
+	<string>CoverCue needs camera access to scan paper policy documents.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>CoverCue needs photo library access so you can import saved policy images.</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

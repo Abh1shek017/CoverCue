@@ -121,8 +121,6 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
 
     final docRepo = ref.read(documentRepositoryProvider);
     final chatRepo = ref.read(chatRepositoryProvider);
-    final queueRepo = ref.read(syncQueueRepositoryProvider);
-    final cloudSync = ref.read(cloudSyncSourceProvider);
     final doc = docRepo.getDocument(documentId);
     if (doc == null) {
       _setState(
@@ -146,19 +144,6 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
     } else {
       conversation = conversation.copyWith(updatedAt: now);
       await chatRepo.saveConversation(conversation);
-    }
-
-    if (cloudSync.isAvailable) {
-      await queueRepo.enqueue(
-        SyncOperation(
-          id: 'sync_conv_${conversation.id}',
-          operationType: SyncOperationType.upsertConversation,
-          entityId: conversation.id,
-          payloadJson: jsonEncode({'documentId': documentId}),
-          status: SyncOperationStatus.pending,
-          createdAt: now,
-        ),
-      );
     }
 
     final reachable =
@@ -280,12 +265,38 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
         createdAt: DateTime.now(),
         status: ChatMessageStatus.completed,
         sources: result.verifiedCitations,
+        followUpQuestions: result.followUpQuestions,
         evidenceNote: result.evidenceNote,
       );
       await chatRepo.saveMessage(assistantMessage);
       _upsertLocalMessage(documentId, assistantMessage, isSending: false);
 
       if (cloudSync.isAvailable) {
+        final now = DateTime.now();
+        await queueRepo.enqueue(
+          SyncOperation(
+            id: 'sync_conv_$conversationId',
+            operationType: SyncOperationType.upsertConversation,
+            entityId: conversationId,
+            payloadJson: jsonEncode({'documentId': documentId}),
+            status: SyncOperationStatus.pending,
+            createdAt: now,
+          ),
+        );
+        await queueRepo.enqueue(
+          SyncOperation(
+            id: 'sync_msg_$userMessageId',
+            operationType: SyncOperationType.upsertMessage,
+            entityId: userMessageId,
+            payloadJson: jsonEncode({
+              'documentId': documentId,
+              'conversationId': conversationId,
+              'messageId': userMessageId,
+            }),
+            status: SyncOperationStatus.pending,
+            createdAt: now,
+          ),
+        );
         await queueRepo.enqueue(
           SyncOperation(
             id: 'sync_msg_$assistantId',
@@ -297,7 +308,7 @@ class ChatController extends Notifier<Map<String, DocumentChatState>> {
               'messageId': assistantId,
             }),
             status: SyncOperationStatus.pending,
-            createdAt: DateTime.now(),
+            createdAt: now,
           ),
         );
       }

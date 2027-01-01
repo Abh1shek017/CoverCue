@@ -5,6 +5,7 @@ import '../services/connectivity_service.dart';
 import '../services/file_storage_service.dart';
 import '../services/firebase_bootstrap.dart';
 import '../services/local_storage_service.dart';
+import '../services/permission_service.dart';
 
 final localStorageServiceProvider = Provider<LocalStorageService>(
   (ref) => LocalStorageService(),
@@ -20,6 +21,10 @@ final connectivityServiceProvider = Provider<ConnectivityService>(
 
 final firebaseBootstrapProvider = Provider<FirebaseBootstrap>(
   (ref) => FirebaseBootstrap(),
+);
+
+final permissionServiceProvider = Provider<PermissionService>(
+  (ref) => PermissionService(),
 );
 
 final networkStatusProvider = StreamProvider<bool>((ref) async* {

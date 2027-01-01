@@ -26,7 +26,6 @@ class OnboardingScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final colors = context.appColors;
     final textTheme = Theme.of(context).textTheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
       body: CoverCueBackdrop(
@@ -37,20 +36,13 @@ class OnboardingScreen extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Spacer(),
-                Container(
-                  width: 58,
-                  height: 58,
-                  decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF2B211E) : colors.primary,
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(
-                      color: colors.secondary.withValues(alpha: 0.4),
-                    ),
-                  ),
-                  child: Icon(
-                    Icons.folder_copy_outlined,
-                    color: isDark ? colors.primary : colors.highlight,
-                    size: 28,
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(18),
+                  child: Image.asset(
+                    'assets/icon/covercue_mark.png',
+                    width: 60,
+                    height: 60,
+                    fit: BoxFit.cover,
                   ),
                 ),
                 const SizedBox(height: AppSpacing.xl),

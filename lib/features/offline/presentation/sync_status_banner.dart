@@ -14,7 +14,8 @@ class SyncStatusBanner extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final syncState = ref.watch(syncCoordinatorProvider);
-    if (!syncState.isSyncing && !syncState.hasPendingWork) {
+    final showSyncing = syncState.isSyncing && syncState.pendingCount > 0;
+    if (!showSyncing && !syncState.hasPendingWork) {
       return const SizedBox.shrink();
     }
 
@@ -26,25 +27,37 @@ class SyncStatusBanner extends ConsumerWidget {
     final Color accent;
     final IconData icon;
 
-    if (syncState.isSyncing) {
-      title = 'Syncing...';
-      subtitle = syncState.pendingCount > 0
-          ? '${syncState.pendingCount} pending item${syncState.pendingCount == 1 ? '' : 's'}'
-          : 'Checking queued requests';
+    String describePending() {
+      final parts = <String>[];
+      if (syncState.pendingQuestionCount > 0) {
+        final q = syncState.pendingQuestionCount;
+        parts.add('$q offline question${q == 1 ? '' : 's'}');
+      }
+      if (syncState.pendingBackupCount > 0) {
+        final b = syncState.pendingBackupCount;
+        parts.add('$b cloud backup${b == 1 ? '' : 's'}');
+      }
+      return parts.isEmpty ? '${syncState.pendingCount} pending' : parts.join(' · ');
+    }
+
+    if (showSyncing) {
+      title = syncState.pendingQuestionCount > 0
+          ? 'Sending queued question...'
+          : 'Backing up to cloud...';
+      subtitle = describePending();
       accent = colors.secondary;
       icon = Icons.sync_rounded;
     } else if (syncState.failedCount > 0) {
       title =
           '${syncState.failedCount} item${syncState.failedCount == 1 ? '' : 's'} need retry';
-      subtitle = syncState.lastError ?? 'Tap Retry once connected.';
+      subtitle = syncState.lastError ?? 'Data is saved locally. Tap Retry or Cancel.';
       accent = colors.danger;
       icon = Icons.sync_problem_rounded;
     } else {
       title = syncState.isOffline
           ? 'Waiting for connection'
-          : '${syncState.pendingCount} queued';
-      subtitle =
-          '${syncState.pendingCount} item${syncState.pendingCount == 1 ? '' : 's'} saved locally and will send automatically.';
+          : 'Pending sync';
+      subtitle = '${describePending()} · saved locally';
       accent = colors.warning;
       icon = Icons.cloud_queue_rounded;
     }
@@ -93,8 +106,30 @@ class SyncStatusBanner extends ConsumerWidget {
                 onPressed: () => ref
                     .read(syncCoordinatorProvider.notifier)
                     .triggerSync(manual: true),
+                style: TextButton.styleFrom(
+                  minimumSize: Size.zero,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
+                  ),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
                 child: Text(syncState.failedCount > 0 ? 'Retry' : 'Sync'),
               ),
+            TextButton(
+              onPressed: () =>
+                  ref.read(syncCoordinatorProvider.notifier).cancelSync(),
+              style: TextButton.styleFrom(
+                foregroundColor: colors.danger,
+                minimumSize: Size.zero,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 6,
+                ),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text('Cancel'),
+            ),
           ],
         ),
       ),

@@ -35,3 +35,7 @@ final class FirebaseNotConfiguredException extends AppException {
         'Firebase is not configured yet. Running in Local Demo Mode.',
   ]);
 }
+
+final class CloudSyncConfigurationException extends AppException {
+  const CloudSyncConfigurationException(super.message, {super.cause});
+}

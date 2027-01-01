@@ -56,10 +56,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           final documentId = state.pathParameters['documentId'] ?? '';
           final pageParam = state.uri.queryParameters['page'];
           final highlight = state.uri.queryParameters['highlight'];
+          final quote = state.uri.queryParameters['quote'];
           return DocumentDetailScreen(
             documentId: documentId,
             initialPage: pageParam == null ? null : int.tryParse(pageParam),
             highlightChunkId: highlight,
+            highlightQuote: quote,
           );
         },
       ),

@@ -15,7 +15,64 @@ import '../../../core/widgets/empty_state_view.dart';
 import '../../../core/widgets/status_badge.dart';
 import '../../../shared/models/enums.dart';
 import '../../scanner/application/document_processing_controller.dart';
+import '../application/documents_controller.dart';
 import '../domain/models/document_models.dart';
+
+/// Matches a cited quote against individual OCR lines so highlights hug the
+/// exact supporting line(s) instead of stretching over blank space or footers.
+List<List<double>> resolveHighlightBoxes({
+  required DocumentPage page,
+  TextChunk? chunk,
+  String? quote,
+}) {
+  String normalize(String input) => input
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^\p{L}\p{N}\s]', unicode: true), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
+  final target = normalize(quote ?? '');
+  if (target.isNotEmpty && page.ocrBlocks.isNotEmpty) {
+    final targetTokens = target
+        .split(' ')
+        .where((t) => t.length >= 2)
+        .toSet();
+    final matched = <List<double>>[];
+
+    for (final line in page.ocrBlocks) {
+      if (line.boundingBox.length != 4) continue;
+      final normLine = normalize(line.text);
+      if (normLine.isEmpty) continue;
+
+      final exactContains =
+          normLine.length >= 6 && (target.contains(normLine) || normLine.contains(target));
+      var tokenOverlap = 0.0;
+      if (!exactContains && targetTokens.isNotEmpty) {
+        final lineTokens =
+            normLine.split(' ').where((t) => t.length >= 2).toSet();
+        if (lineTokens.isNotEmpty) {
+          final hits = lineTokens.where(targetTokens.contains).length;
+          tokenOverlap = hits / lineTokens.length;
+        }
+      }
+
+      if (exactContains || tokenOverlap >= 0.65) {
+        // Optional guard: if a chunk exists, prefer lines inside that chunk's span.
+        matched.add(line.boundingBox);
+      }
+    }
+
+    if (matched.isNotEmpty) {
+      return matched;
+    }
+  }
+
+  final fallback = chunk?.boundingBox;
+  if (fallback != null && fallback.length == 4) {
+    return [fallback];
+  }
+  return const [];
+}
 
 /// Screen 6: Document Detail viewer with `InteractiveViewer` pinch-to-zoom,
 /// smooth page switcher, metadata panel, extracted text tab with copy, and
@@ -25,12 +82,14 @@ class DocumentDetailScreen extends ConsumerStatefulWidget {
     required this.documentId,
     this.initialPage,
     this.highlightChunkId,
+    this.highlightQuote,
     super.key,
   });
 
   final String documentId;
   final int? initialPage;
   final String? highlightChunkId;
+  final String? highlightQuote;
 
   @override
   ConsumerState<DocumentDetailScreen> createState() =>
@@ -74,6 +133,38 @@ class _DocumentDetailScreenState extends ConsumerState<DocumentDetailScreen>
   void dispose() {
     _pulseController.dispose();
     super.dispose();
+  }
+
+  Future<void> _confirmDelete(DocumentRecord doc) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete document?'),
+        content: Text(
+          'This removes "${doc.title}", its local page images, extracted text, chat history, and any queued sync items.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(
+              'Delete',
+              style: TextStyle(color: ctx.appColors.danger),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true) {
+      await ref.read(documentsListProvider.notifier).deleteDocument(doc.id);
+      if (mounted) {
+        context.pop();
+      }
+    }
   }
 
   void _showMetadataSheet(DocumentRecord doc, int chunkCount) {
@@ -202,13 +293,19 @@ class _DocumentDetailScreenState extends ConsumerState<DocumentDetailScreen>
                   : Icons.text_snippet_outlined,
             ),
           ),
+          IconButton(
+            tooltip: 'Delete document',
+            onPressed: () => _confirmDelete(doc),
+            icon: const Icon(Icons.delete_outline_rounded),
+          ),
         ],
       ),
       body: CoverCueBackdrop(
         child: SafeArea(
           child: Column(
             children: [
-              Padding(
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(
                   horizontal: AppSpacing.pagePadding,
                   vertical: AppSpacing.sm,
@@ -233,10 +330,10 @@ class _DocumentDetailScreenState extends ConsumerState<DocumentDetailScreen>
                           ? StatusBadgeTone.success
                           : StatusBadgeTone.neutral,
                     ),
-                    const Spacer(),
-                    Text(
-                      '${pages.length}p',
-                      style: textTheme.bodySmall,
+                    const SizedBox(width: AppSpacing.sm),
+                    StatusBadge(
+                      label: '${pages.length} page${pages.length == 1 ? '' : 's'}',
+                      tone: StatusBadgeTone.neutral,
                     ),
                   ],
                 ),
@@ -326,7 +423,15 @@ class _DocumentDetailScreenState extends ConsumerState<DocumentDetailScreen>
                             : _ZoomablePageView(
                                 key: ValueKey('img_${activePage.pageNumber}'),
                                 page: activePage,
-                                highlightBox: highlightedChunk?.boundingBox,
+                                highlightBoxes: highlightedChunk == null &&
+                                        (widget.highlightQuote == null ||
+                                            widget.highlightQuote!.isEmpty)
+                                    ? const []
+                                    : resolveHighlightBoxes(
+                                        page: activePage,
+                                        chunk: highlightedChunk,
+                                        quote: widget.highlightQuote,
+                                      ),
                                 pulse: _pulseController,
                               ),
                       ),
@@ -334,7 +439,7 @@ class _DocumentDetailScreenState extends ConsumerState<DocumentDetailScreen>
               Padding(
                 padding: const EdgeInsets.all(AppSpacing.pagePadding),
                 child: CoverCueButton(
-                  label: 'Ask CoverCue about this document',
+                  label: 'Ask CoverCue',
                   icon: Icons.forum_outlined,
                   onPressed: () => context.push(
                     AppRoutes.documentChatPath(widget.documentId),
@@ -379,11 +484,11 @@ class _ZoomablePageView extends StatelessWidget {
     required this.page,
     required this.pulse,
     super.key,
-    this.highlightBox,
+    this.highlightBoxes = const [],
   });
 
   final DocumentPage page;
-  final List<double>? highlightBox;
+  final List<List<double>> highlightBoxes;
   final Animation<double> pulse;
 
   @override
@@ -404,45 +509,39 @@ class _ZoomablePageView extends StatelessWidget {
                 final aspect = (page.imageWidth > 0 && page.imageHeight > 0)
                     ? page.imageWidth / page.imageHeight
                     : 0.72;
+                final pageImage = ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: file.existsSync()
+                      ? Image.file(file, fit: BoxFit.fill)
+                      : Center(
+                          child: Text(
+                            'Page image unavailable',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                );
                 return AspectRatio(
                   aspectRatio: aspect,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: file.existsSync()
-                            ? Image.file(file, fit: BoxFit.fill)
-                            : Center(
-                                child: Text(
-                                  'Page image unavailable',
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                              ),
-                      ),
-                      if (highlightBox != null && highlightBox!.length == 4)
-                        AnimatedBuilder(
+                  child: highlightBoxes.isNotEmpty
+                      ? AnimatedBuilder(
                           animation: pulse,
-                          builder: (context, _) {
-                            final alphaScale = 0.75 + (pulse.value * 0.25);
+                          builder: (context, child) {
                             return CustomPaint(
-                              painter: _CitationHighlightPainter(
-                                box: highlightBox!,
-                                fillColor: colors.citationOverlay.withValues(
-                                  alpha:
-                                      (colors.citationOverlay.a * alphaScale)
-                                          .clamp(0.0, 1.0),
+                              foregroundPainter: _CitationHighlightPainter(
+                                boxes: highlightBoxes,
+                                fillColor: const Color(0xFFF6E6B8).withValues(
+                                  alpha: 0.65 + (pulse.value * 0.25),
                                 ),
                                 strokeColor: colors.secondary.withValues(
-                                  alpha: (0.65 + pulse.value * 0.35)
-                                      .clamp(0.0, 1.0),
+                                  alpha: 0.60 + (pulse.value * 0.35),
                                 ),
                               ),
+                              child: child,
                             );
                           },
-                        ),
-                    ],
-                  ),
+                          child: pageImage,
+                        )
+                      : pageImage,
                 );
               },
             ),
@@ -455,39 +554,44 @@ class _ZoomablePageView extends StatelessWidget {
 
 class _CitationHighlightPainter extends CustomPainter {
   const _CitationHighlightPainter({
-    required this.box,
+    required this.boxes,
     required this.fillColor,
     required this.strokeColor,
   });
 
-  final List<double> box;
+  final List<List<double>> boxes;
   final Color fillColor;
   final Color strokeColor;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final top = (box[0] * size.height - 4).clamp(0.0, size.height);
-    final left = (box[1] * size.width - 4).clamp(0.0, size.width);
-    final bottom = (box[2] * size.height + 4).clamp(0.0, size.height);
-    final right = (box[3] * size.width + 4).clamp(0.0, size.width);
+    final fillPaint = Paint()
+      ..color = fillColor
+      ..blendMode = BlendMode.multiply;
+    final strokePaint = Paint()
+      ..color = strokeColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6;
 
-    final rrect = RRect.fromRectAndRadius(
-      Rect.fromLTRB(left, top, right, bottom),
-      const Radius.circular(6),
-    );
-    canvas.drawRRect(rrect, Paint()..color = fillColor);
-    canvas.drawRRect(
-      rrect,
-      Paint()
-        ..color = strokeColor
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.2,
-    );
+    for (final box in boxes) {
+      if (box.length != 4) continue;
+      final top = (box[0] * size.height - 2).clamp(0.0, size.height);
+      final left = (box[1] * size.width - 3).clamp(0.0, size.width);
+      final bottom = (box[2] * size.height + 2).clamp(0.0, size.height);
+      final right = (box[3] * size.width + 3).clamp(0.0, size.width);
+
+      final rrect = RRect.fromRectAndRadius(
+        Rect.fromLTRB(left, top, right, bottom),
+        const Radius.circular(5),
+      );
+      canvas.drawRRect(rrect, fillPaint);
+      canvas.drawRRect(rrect, strokePaint);
+    }
   }
 
   @override
   bool shouldRepaint(covariant _CitationHighlightPainter oldDelegate) {
-    return oldDelegate.box != box ||
+    return oldDelegate.boxes != boxes ||
         oldDelegate.fillColor != fillColor ||
         oldDelegate.strokeColor != strokeColor;
   }

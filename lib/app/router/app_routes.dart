@@ -15,11 +15,15 @@ abstract final class AppRoutes {
     String documentId, {
     int? page,
     String? highlightChunkId,
+    String? quote,
   }) {
     final params = <String, String>{};
     if (page != null) params['page'] = '$page';
     if (highlightChunkId != null && highlightChunkId.isNotEmpty) {
       params['highlight'] = highlightChunkId;
+    }
+    if (quote != null && quote.trim().isNotEmpty) {
+      params['quote'] = quote.trim();
     }
     return Uri(
       path: '/documents/$documentId',

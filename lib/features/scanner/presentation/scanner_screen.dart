@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../app/router/app_routes.dart';
 import '../../../app/theme/app_colors.dart';
 import '../../../app/theme/app_theme.dart';
+import '../../../core/providers/core_providers.dart';
 import '../../../core/widgets/covercue_backdrop.dart';
 import '../../../core/widgets/covercue_button.dart';
 import '../../../core/widgets/covercue_card.dart';
@@ -37,6 +38,44 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
     super.dispose();
   }
 
+  Future<void> _showCameraPermissionDialog({
+    required bool permanentlyDenied,
+  }) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Camera permission needed'),
+        content: Text(
+          permanentlyDenied
+              ? 'Camera access is turned off for CoverCue. Enable Camera in App Settings to scan policy pages.'
+              : 'CoverCue uses your camera to capture paper policy documents offline.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          if (permanentlyDenied)
+            TextButton(
+              onPressed: () async {
+                Navigator.of(ctx).pop();
+                await ref.read(permissionServiceProvider).openSettings();
+              },
+              child: const Text('Open Settings'),
+            )
+          else
+            TextButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                _launchScanner();
+              },
+              child: const Text('Allow'),
+            ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _launchScanner() async {
     setState(() {
       _isScanning = true;
@@ -44,6 +83,18 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
     });
 
     try {
+      final perms = await ref
+          .read(permissionServiceProvider)
+          .requestScannerPermissions();
+      if (!mounted) return;
+      if (!perms.cameraGranted) {
+        setState(() => _isScanning = false);
+        await _showCameraPermissionDialog(
+          permanentlyDenied: perms.cameraPermanentlyDenied,
+        );
+        return;
+      }
+
       final images = await ref.read(scannerDataSourceProvider).scanDocument();
       if (!mounted) return;
       if (images.isNotEmpty) {

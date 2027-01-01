@@ -23,6 +23,8 @@ class SyncCoordinatorState {
     this.isSyncing = false,
     this.isOffline = false,
     this.pendingCount = 0,
+    this.pendingQuestionCount = 0,
+    this.pendingBackupCount = 0,
     this.failedCount = 0,
     this.lastSyncedAt,
     this.lastError,
@@ -31,6 +33,8 @@ class SyncCoordinatorState {
   final bool isSyncing;
   final bool isOffline;
   final int pendingCount;
+  final int pendingQuestionCount;
+  final int pendingBackupCount;
   final int failedCount;
   final DateTime? lastSyncedAt;
   final String? lastError;
@@ -41,6 +45,8 @@ class SyncCoordinatorState {
     bool? isSyncing,
     bool? isOffline,
     int? pendingCount,
+    int? pendingQuestionCount,
+    int? pendingBackupCount,
     int? failedCount,
     DateTime? lastSyncedAt,
     String? lastError,
@@ -50,6 +56,8 @@ class SyncCoordinatorState {
         isSyncing: isSyncing ?? this.isSyncing,
         isOffline: isOffline ?? this.isOffline,
         pendingCount: pendingCount ?? this.pendingCount,
+        pendingQuestionCount: pendingQuestionCount ?? this.pendingQuestionCount,
+        pendingBackupCount: pendingBackupCount ?? this.pendingBackupCount,
         failedCount: failedCount ?? this.failedCount,
         lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
         lastError: clearError ? null : (lastError ?? this.lastError),
@@ -79,6 +87,11 @@ class SyncEngine {
   final void Function(String documentId)? onDocumentChatUpdated;
 
   bool _isRunning = false;
+  bool _cancelRequested = false;
+
+  void requestCancel() {
+    _cancelRequested = true;
+  }
 
   static String deterministicAssistantId(String userMessageId) =>
       'ans_$userMessageId';
@@ -92,6 +105,7 @@ class SyncEngine {
       return const SyncRunSummary(skippedAlreadyRunning: true);
     }
     _isRunning = true;
+    _cancelRequested = false;
 
     var processed = 0;
     var failed = 0;
@@ -100,13 +114,28 @@ class SyncEngine {
     try {
       await queueRepo.recoverInterruptedOperations();
 
+      if (_cancelRequested) {
+        return const SyncRunSummary(wasCancelled: true);
+      }
+
+      final ops = queueRepo.getEligible(ignoreBackoff: manual);
+      if (ops.isEmpty) {
+        return const SyncRunSummary();
+      }
+
       final reachable = await connectivity.hasReachableInternet();
       if (!reachable) {
         return const SyncRunSummary(isOffline: true);
       }
 
-      final ops = queueRepo.getEligible(ignoreBackoff: manual);
       for (final op in ops) {
+        if (_cancelRequested) {
+          return SyncRunSummary(
+            processedCount: processed,
+            failedCount: failed,
+            wasCancelled: true,
+          );
+        }
         final ok = await _processOperation(op, onError: (e) => lastError = e);
         if (ok) {
           processed++;
@@ -146,11 +175,19 @@ class SyncEngine {
           await _processUpsertMessage(payload);
       }
 
+      if (_cancelRequested) {
+        return false;
+      }
+
       await queueRepo.markCompleted(op.id);
       return true;
     } catch (e) {
+      if (_cancelRequested) {
+        return false;
+      }
       final msg = e.toString().replaceFirst(RegExp(r'^[A-Za-z]+:\s*'), '');
-      await queueRepo.markFailed(op.id, msg);
+      final stopRetrying = e is CloudSyncConfigurationException;
+      await queueRepo.markFailed(op.id, msg, stopRetrying: stopRetrying);
       onError(msg);
 
       if (op.operationType == SyncOperationType.upsertDocument) {
@@ -237,6 +274,7 @@ class SyncEngine {
       createdAt: DateTime.now(),
       status: ChatMessageStatus.completed,
       sources: result.verifiedCitations,
+      followUpQuestions: result.followUpQuestions,
       evidenceNote: result.evidenceNote,
     );
     await chatRepo.saveMessage(assistantMsg);
@@ -316,6 +354,7 @@ class SyncRunSummary {
     this.failedCount = 0,
     this.isOffline = false,
     this.skippedAlreadyRunning = false,
+    this.wasCancelled = false,
     this.lastError,
   });
 
@@ -323,6 +362,7 @@ class SyncRunSummary {
   final int failedCount;
   final bool isOffline;
   final bool skippedAlreadyRunning;
+  final bool wasCancelled;
   final String? lastError;
 }
 
@@ -350,28 +390,104 @@ class SyncCoordinatorNotifier extends Notifier<SyncCoordinatorState> {
     final storage = ref.read(localStorageServiceProvider);
     if (!storage.isInitialized) return current;
     final all = ref.read(syncQueueRepositoryProvider).getAll();
-    final pending = all
-        .where(
-          (op) =>
-              op.status == SyncOperationStatus.pending ||
-              op.status == SyncOperationStatus.inProgress,
-        )
+    final active = all.where(
+      (op) =>
+          op.status == SyncOperationStatus.pending ||
+          op.status == SyncOperationStatus.inProgress,
+    );
+    final pending = active.length;
+    final pendingQuestions = active
+        .where((op) => op.operationType == SyncOperationType.aiQuestion)
         .length;
+    final pendingBackups = pending - pendingQuestions;
     final failed =
         all.where((op) => op.status == SyncOperationStatus.failed).length;
-    return current.copyWith(pendingCount: pending, failedCount: failed);
+    return current.copyWith(
+      pendingCount: pending,
+      pendingQuestionCount: pendingQuestions,
+      pendingBackupCount: pendingBackups,
+      failedCount: failed,
+    );
   }
 
   void refreshCounts() {
     state = _computeCounts(state);
   }
 
+  /// Cancels an active or pending sync, removes non-completed queue entries,
+  /// and resets any queued messages/documents cleanly back to local state.
+  Future<void> cancelSync() async {
+    final storage = ref.read(localStorageServiceProvider);
+    if (!storage.isInitialized) return;
+
+    _engine.requestCancel();
+    final queue = ref.read(syncQueueRepositoryProvider);
+    final docRepo = ref.read(documentRepositoryProvider);
+    final chatRepo = ref.read(chatRepositoryProvider);
+
+    final activeOps = queue
+        .getAll()
+        .where((op) => op.status != SyncOperationStatus.completed)
+        .toList();
+
+    final affectedDocIds = <String>{};
+    for (final op in activeOps) {
+      if (op.operationType == SyncOperationType.upsertDocument) {
+        final doc = docRepo.getDocument(op.entityId);
+        if (doc != null && doc.syncStatus == SyncStatus.pendingSync) {
+          await docRepo.saveDocument(
+            doc.copyWith(
+              syncStatus: SyncStatus.localOnly,
+              updatedAt: DateTime.now(),
+            ),
+          );
+        }
+      } else if (op.operationType == SyncOperationType.aiQuestion) {
+        try {
+          final payload =
+              jsonDecode(op.payloadJson) as Map<String, dynamic>? ?? const {};
+          final docId = (payload['documentId'] as String?) ?? '';
+          final convId = (payload['conversationId'] as String?) ?? '';
+          final userMsgId = (payload['userMessageId'] as String?) ?? '';
+          if (convId.isNotEmpty && userMsgId.isNotEmpty) {
+            final msg = chatRepo
+                .getMessages(convId)
+                .where((m) => m.id == userMsgId)
+                .firstOrNull;
+            if (msg != null &&
+                msg.status == ChatMessageStatus.queuedOffline) {
+              await chatRepo.saveMessage(
+                msg.copyWith(
+                  status: ChatMessageStatus.local,
+                  errorMessage: 'Sync cancelled',
+                ),
+              );
+              if (docId.isNotEmpty) affectedDocIds.add(docId);
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    await queue.cancelAllActive();
+    for (final docId in affectedDocIds) {
+      ref.read(chatControllerProvider.notifier).reloadFromStorage(docId);
+    }
+
+    state = _computeCounts(state).copyWith(
+      isSyncing: false,
+      clearError: true,
+    );
+  }
+
   Future<void> triggerSync({bool manual = false}) async {
     final storage = ref.read(localStorageServiceProvider);
     if (!storage.isInitialized || state.isSyncing) return;
 
+    final queue = ref.read(syncQueueRepositoryProvider);
+    await queue.recoverInterruptedOperations();
+
     if (manual) {
-      final queue = ref.read(syncQueueRepositoryProvider);
       for (final op in queue.getAll()) {
         if (op.status == SyncOperationStatus.failed) {
           await queue.resetForManualRetry(op.id);
@@ -379,20 +495,31 @@ class SyncCoordinatorNotifier extends Notifier<SyncCoordinatorState> {
       }
     }
 
-    state = _computeCounts(state).copyWith(isSyncing: true, clearError: true);
-    final summary = await _engine.flush(manual: manual);
-
-    if (summary.skippedAlreadyRunning) {
+    // Do not show a syncing banner or probe DNS when nothing is queued.
+    final eligible = queue.getEligible(ignoreBackoff: manual);
+    if (eligible.isEmpty) {
+      state = _computeCounts(state).copyWith(isSyncing: false);
       return;
     }
 
-    state = _computeCounts(state).copyWith(
-      isSyncing: false,
-      isOffline: summary.isOffline,
-      lastSyncedAt: summary.processedCount > 0 ? DateTime.now() : state.lastSyncedAt,
-      lastError: summary.lastError,
-      clearError: summary.lastError == null,
-    );
+    state = _computeCounts(state).copyWith(isSyncing: true, clearError: true);
+    try {
+      final summary = await _engine.flush(manual: manual);
+
+      state = _computeCounts(state).copyWith(
+        isSyncing: false,
+        isOffline: summary.isOffline,
+        lastSyncedAt:
+            summary.processedCount > 0 ? DateTime.now() : state.lastSyncedAt,
+        lastError: summary.lastError,
+        clearError: summary.lastError == null,
+      );
+    } catch (e) {
+      state = _computeCounts(state).copyWith(
+        isSyncing: false,
+        lastError: e.toString().replaceFirst(RegExp(r'^[A-Za-z]+:\s*'), ''),
+      );
+    }
   }
 }
 

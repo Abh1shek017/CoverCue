@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:firebase_ai/firebase_ai.dart';
+import 'package:flutter/foundation.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/errors/app_exception.dart';
@@ -16,7 +17,7 @@ class FirebaseAiRepository implements AiRepository {
   FirebaseAiRepository({
     required this._firebaseBootstrap,
     this._verifier = const CitationVerifier(),
-    this.modelName = 'gemini-2.5-flash',
+    this.modelName = 'gemini-3.5-flash-lite',
   });
 
   final FirebaseBootstrap _firebaseBootstrap;
@@ -59,6 +60,13 @@ class FirebaseAiRepository implements AiRepository {
           description:
               'Short note distinguishing direct document facts from missing/unavailable information.',
         ),
+        'followUpQuestions': Schema.array(
+          description:
+              '2 to 3 short, practical follow-up questions a user could ask next about these passages.',
+          items: Schema.string(
+            description: 'Short follow-up question under 60 characters.',
+          ),
+        ),
         'citations': Schema.array(
           items: Schema.object(
             properties: {
@@ -93,7 +101,8 @@ class FirebaseAiRepository implements AiRepository {
         'Never invent policy numbers, limits, dates, exclusions, or citations. '
         'Every citation must use an exact chunkId and pageNumber from the passages. '
         'If the passages do not contain enough evidence, set foundEvidence to false, '
-        'return an empty citations array, and state clearly what is missing.',
+        'return an empty citations array, and state clearly what is missing. '
+        'Also include 2 to 3 short practical followUpQuestions grounded in the document.',
       ),
     );
 
@@ -136,8 +145,11 @@ Question: $question
     } on AppException {
       rethrow;
     } catch (e) {
+      if (kDebugMode) {
+        debugPrint('CoverCue AI error: $e');
+      }
       throw AiException(
-        'Could not get a response from Firebase AI.',
+        e.toString().replaceFirst(RegExp(r'^Exception:\s*'), ''),
         cause: e,
       );
     }

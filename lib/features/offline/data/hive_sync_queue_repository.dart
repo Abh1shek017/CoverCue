@@ -118,7 +118,11 @@ class HiveSyncQueueRepository {
         );
   }
 
-  Future<void> markFailed(String id, String error) async {
+  Future<void> markFailed(
+    String id,
+    String error, {
+    bool stopRetrying = false,
+  }) async {
     final op = getById(id);
     if (op == null) return;
     await _storage.box(AppConstants.boxSyncQueue).put(
@@ -126,7 +130,8 @@ class HiveSyncQueueRepository {
           op
               .copyWith(
                 status: SyncOperationStatus.failed,
-                retryCount: op.retryCount + 1,
+                retryCount:
+                    stopRetrying ? defaultMaxRetries : op.retryCount + 1,
                 lastAttemptAt: DateTime.now(),
                 lastError: error,
               )
@@ -159,6 +164,30 @@ class HiveSyncQueueRepository {
           op.copyWith(status: SyncOperationStatus.pending).toJson(),
         );
       }
+    }
+  }
+
+  Future<void> cancelAllActive() async {
+    final box = _storage.box(AppConstants.boxSyncQueue);
+    final keysToDelete = getAll()
+        .where((op) => op.status != SyncOperationStatus.completed)
+        .map((op) => op.id)
+        .toList();
+    if (keysToDelete.isNotEmpty) {
+      await box.deleteAll(keysToDelete);
+    }
+  }
+
+  /// Removes any queued/failed/inProgress operations linked to [documentId]
+  /// (used when a user deletes a document so orphan sync ops are never left behind).
+  Future<void> removeForDocument(String documentId) async {
+    final box = _storage.box(AppConstants.boxSyncQueue);
+    final keysToDelete = getAll().where((op) {
+      if (op.entityId == documentId) return true;
+      return op.payloadJson.contains('"$documentId"');
+    }).map((op) => op.id).toList();
+    if (keysToDelete.isNotEmpty) {
+      await box.deleteAll(keysToDelete);
     }
   }
 

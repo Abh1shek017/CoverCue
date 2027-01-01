@@ -256,7 +256,10 @@ class DemoDataSeeder {
     )..layout();
     badgeText.paint(
       canvas,
-      Offset(margin + 22, 44 + (30 - badgeText.height) / 2),
+      Offset(
+        margin + (148 - badgeText.width) / 2,
+        44 + (30 - badgeText.height) / 2,
+      ),
     );
 
     cursorY = 104.0;

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
@@ -68,6 +70,18 @@ final documentRepositoryProvider = Provider<HiveDocumentRepository>(
   (ref) => HiveDocumentRepository(ref.watch(localStorageServiceProvider)),
 );
 
+/// Incremented whenever document records change so Home & Library auto-refresh.
+class DocumentsRevisionNotifier extends Notifier<int> {
+  @override
+  int build() => 0;
+  void bump() => state++;
+}
+
+final documentsRevisionProvider =
+    NotifierProvider<DocumentsRevisionNotifier, int>(
+  DocumentsRevisionNotifier.new,
+);
+
 final scannerDataSourceProvider = Provider<MlKitScannerDataSource>(
   (ref) => MlKitScannerDataSource(),
 );
@@ -120,6 +134,7 @@ class DocumentProcessingController extends Notifier<Map<String, ProcessingState>
     );
 
     await ref.read(documentRepositoryProvider).saveDocument(record);
+    ref.read(documentsRevisionProvider.notifier).bump();
     _pendingSourcePaths[docId] = List<String>.from(rawImagePaths);
 
     _setState(
@@ -184,10 +199,14 @@ class DocumentProcessingController extends Notifier<Map<String, ProcessingState>
     var activeStage = ProcessingStatus.optimizing;
 
     try {
-      // Stage 2: Optimize & persist page media + thumbnails
+      // Capture original crisp temp paths (Option 3: OCR reads full-resolution
+      // original when available, while disk stores the compressed JPEG).
+      final ocrSourcePaths = _pendingSourcePaths[documentId] ?? const <String>[];
+
+      // Stage 2: Compress & persist page media + thumbnails
       if (pages.isEmpty) {
         activeStage = ProcessingStatus.optimizing;
-        final sources = _pendingSourcePaths[documentId] ?? [doc.filePath];
+        final sources = ocrSourcePaths.isNotEmpty ? ocrSourcePaths : [doc.filePath];
         _setState(
           documentId,
           ProcessingState(
@@ -240,11 +259,10 @@ class DocumentProcessingController extends Notifier<Map<String, ProcessingState>
           updatedAt: DateTime.now(),
         );
         await repo.saveDocument(doc);
-        _pendingSourcePaths.remove(documentId);
       }
       completed.add(ProcessingStatus.optimizing);
 
-      // Stage 3: Offline OCR text extraction with normalized bounding boxes
+      // Stage 3: Offline OCR on original crisp scan (falls back to saved copy on retry)
       final needsOcr = pages.any(
         (p) => p.extractedText.isEmpty && p.ocrBlocks.isEmpty,
       );
@@ -277,17 +295,30 @@ class DocumentProcessingController extends Notifier<Map<String, ProcessingState>
             _updateProgress(documentId, processedPages: i + 1);
             continue;
           }
+
+          var ocrPath = page.imagePath;
+          if (i < ocrSourcePaths.length) {
+            final raw = ocrSourcePaths[i];
+            final normalized =
+                raw.startsWith('file://') ? Uri.parse(raw).toFilePath() : raw;
+            if (await File(normalized).exists()) {
+              ocrPath = normalized;
+            }
+          }
+
           final result = await ocr.extractText(
-            imagePath: page.imagePath,
-            imageWidth: page.imageWidth,
-            imageHeight: page.imageHeight,
+            imagePath: ocrPath,
+            imageWidth: ocrPath == page.imagePath ? page.imageWidth : 0,
+            imageHeight: ocrPath == page.imagePath ? page.imageHeight : 0,
           );
           updatedPages.add(
             page.copyWith(
               extractedText: result.fullText,
               ocrBlocks: result.lines,
-              imageWidth: result.imageWidth,
-              imageHeight: result.imageHeight,
+              // Keep stored compressed image dimensions aligned with the file on disk.
+              imageWidth: page.imageWidth > 0 ? page.imageWidth : result.imageWidth,
+              imageHeight:
+                  page.imageHeight > 0 ? page.imageHeight : result.imageHeight,
             ),
           );
           _updateProgress(documentId, processedPages: i + 1);
@@ -295,6 +326,7 @@ class DocumentProcessingController extends Notifier<Map<String, ProcessingState>
         pages = updatedPages;
         await repo.savePages(documentId, pages);
       }
+      _pendingSourcePaths.remove(documentId);
       completed.add(ProcessingStatus.extractingText);
 
       // Stage 4: Semantic chunking & indexing
@@ -332,6 +364,7 @@ class DocumentProcessingController extends Notifier<Map<String, ProcessingState>
         clearFailedStage: true,
       );
       await repo.saveDocument(doc);
+      ref.read(documentsRevisionProvider.notifier).bump();
 
       if (canCloudSync) {
         await ref.read(syncQueueRepositoryProvider).enqueue(
@@ -368,6 +401,7 @@ class DocumentProcessingController extends Notifier<Map<String, ProcessingState>
           updatedAt: DateTime.now(),
         );
         await repo.saveDocument(failedDoc);
+        ref.read(documentsRevisionProvider.notifier).bump();
       }
 
       _setState(

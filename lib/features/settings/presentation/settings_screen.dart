@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../../../app/router/app_routes.dart';
 import '../../../app/theme/app_colors.dart';
@@ -13,11 +14,9 @@ import '../../../core/widgets/covercue_card.dart';
 import '../../../core/widgets/section_header.dart';
 import '../../../core/widgets/status_badge.dart';
 import '../../documents/application/documents_controller.dart';
-import '../../offline/data/sync_coordinator.dart';
 
-/// Screen 9: Settings covering profile, Light/Dark/System theme selector,
-/// Firebase & App Check status, local storage breakdown, sync controls,
-/// demo data tools, and developer debug info.
+/// Screen 9: Clean user-facing Settings covering profile, theme selector,
+/// local storage usage breakdown, demo tools, and About CoverCue.
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
 
@@ -28,11 +27,39 @@ class SettingsScreen extends ConsumerStatefulWidget {
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   int? _mediaBytes;
   bool _loadingDemo = false;
+  PermissionStatus _cameraStatus = PermissionStatus.denied;
+  PermissionStatus _photosStatus = PermissionStatus.denied;
+  bool _usesSystemPhotoPicker = false;
 
   @override
   void initState() {
     super.initState();
     _loadStorageStats();
+    _loadPermissionStats();
+  }
+
+  Future<void> _loadPermissionStats() async {
+    final snapshot = await ref.read(permissionServiceProvider).checkStatus();
+    if (mounted) {
+      setState(() {
+        _cameraStatus = snapshot.cameraStatus;
+        _photosStatus = snapshot.photosStatus;
+        _usesSystemPhotoPicker = snapshot.usesSystemPhotoPicker;
+      });
+    }
+  }
+
+  String _permissionLabel(PermissionStatus status) {
+    if (status.isGranted) return 'Allowed';
+    if (status.isLimited) return 'Limited';
+    if (status.isPermanentlyDenied) return 'Blocked';
+    return 'Not allowed';
+  }
+
+  StatusBadgeTone _permissionTone(PermissionStatus status) {
+    if (status.isGranted || status.isLimited) return StatusBadgeTone.success;
+    if (status.isPermanentlyDenied) return StatusBadgeTone.danger;
+    return StatusBadgeTone.warning;
   }
 
   Future<void> _loadStorageStats() async {
@@ -71,13 +98,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final colors = context.appColors;
     final textTheme = Theme.of(context).textTheme;
     final themeMode = ref.watch(themeModeProvider);
-    final firebase = ref.watch(firebaseBootstrapProvider);
     final storage = ref.watch(localStorageServiceProvider);
-    final syncState = ref.watch(syncCoordinatorProvider);
     final docs = ref.watch(documentsListProvider);
-    final isOnline = ref.watch(networkStatusProvider).value ?? false;
-
-    final userId = firebase.currentUserId ?? AppConstants.prefDemoUserId;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
@@ -121,9 +143,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            firebase.isSignedIn
-                                ? 'Anonymous UID: ${userId.length > 14 ? '${userId.substring(0, 14)}…' : userId}'
-                                : 'Local profile ($userId)',
+                            'Local device workspace',
                             style: textTheme.bodySmall?.copyWith(
                               color: Colors.white.withValues(alpha: 0.78),
                             ),
@@ -144,21 +164,40 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     Text('Theme Mode', style: textTheme.titleSmall),
                     const SizedBox(height: AppSpacing.md),
                     SegmentedButton<ThemeMode>(
+                      showSelectedIcon: false,
+                      style: ButtonStyle(
+                        visualDensity: VisualDensity.compact,
+                        padding: const WidgetStatePropertyAll(
+                          EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+                        ),
+                        textStyle: WidgetStatePropertyAll(
+                          textTheme.labelMedium?.copyWith(fontSize: 12.5),
+                        ),
+                      ),
                       segments: const [
                         ButtonSegment(
                           value: ThemeMode.light,
-                          label: Text('Light'),
-                          icon: Icon(Icons.light_mode_outlined),
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Light', maxLines: 1, softWrap: false),
+                          ),
+                          icon: Icon(Icons.light_mode_outlined, size: 16),
                         ),
                         ButtonSegment(
                           value: ThemeMode.dark,
-                          label: Text('Dark'),
-                          icon: Icon(Icons.dark_mode_outlined),
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Dark', maxLines: 1, softWrap: false),
+                          ),
+                          icon: Icon(Icons.dark_mode_outlined, size: 16),
                         ),
                         ButtonSegment(
                           value: ThemeMode.system,
-                          label: Text('System'),
-                          icon: Icon(Icons.brightness_auto_outlined),
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('System', maxLines: 1, softWrap: false),
+                          ),
+                          icon: Icon(Icons.brightness_auto_outlined, size: 16),
                         ),
                       ],
                       selected: {themeMode},
@@ -167,62 +206,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             .read(themeModeProvider.notifier)
                             .setThemeMode(values.first);
                       },
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: AppSpacing.xl),
-              const SectionHeader(title: 'Sync & Cloud'),
-              const SizedBox(height: AppSpacing.sm),
-              CoverCueCard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      spacing: AppSpacing.sm,
-                      runSpacing: AppSpacing.sm,
-                      children: [
-                        StatusBadge(
-                          label: isOnline ? 'Online' : 'Offline',
-                          tone: isOnline
-                              ? StatusBadgeTone.success
-                              : StatusBadgeTone.warning,
-                        ),
-                        StatusBadge(
-                          label: firebase.statusLabel,
-                          tone: firebase.isConfigured
-                              ? StatusBadgeTone.success
-                              : StatusBadgeTone.info,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: AppSpacing.md),
-                    _SettingsRow(
-                      label: 'Firebase Project',
-                      value: firebase.projectId ?? 'Not linked',
-                    ),
-                    const Divider(height: AppSpacing.lg),
-                    _SettingsRow(
-                      label: 'App Check',
-                      value: firebase.isAppCheckActivated
-                          ? 'Active'
-                          : 'Inactive',
-                    ),
-                    const Divider(height: AppSpacing.lg),
-                    _SettingsRow(
-                      label: 'Sync Queue',
-                      value:
-                          '${syncState.pendingCount} pending · ${syncState.failedCount} failed',
-                    ),
-                    const SizedBox(height: AppSpacing.lg),
-                    CoverCueButton(
-                      label: syncState.isSyncing ? 'Syncing...' : 'Sync Now',
-                      icon: Icons.sync_rounded,
-                      isLoading: syncState.isSyncing,
-                      variant: CoverCueButtonVariant.secondary,
-                      onPressed: () => ref
-                          .read(syncCoordinatorProvider.notifier)
-                          .triggerSync(manual: true),
                     ),
                   ],
                 ),
@@ -246,16 +229,89 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     ),
                     const Divider(height: AppSpacing.lg),
                     _SettingsRow(
-                      label: 'Hive CE Boxes',
-                      value: storage.isInitialized
-                          ? '${AppConstants.allBoxes.length} open'
-                          : 'Not initialized',
+                      label: 'Local Database',
+                      value: storage.isInitialized ? 'Ready' : 'Not initialized',
                     ),
                   ],
                 ),
               ),
               const SizedBox(height: AppSpacing.xl),
-              const SectionHeader(title: 'Demo & Developer Tools'),
+              const SectionHeader(title: 'Permissions'),
+              const SizedBox(height: AppSpacing.sm),
+              CoverCueCard(
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Camera', style: textTheme.titleSmall),
+                              Text(
+                                'Scan paper policy documents',
+                                style: textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        StatusBadge(
+                          label: _permissionLabel(_cameraStatus),
+                          tone: _permissionTone(_cameraStatus),
+                        ),
+                      ],
+                    ),
+                    const Divider(height: AppSpacing.lg),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Photos & Files',
+                                style: textTheme.titleSmall,
+                              ),
+                              Text(
+                                _usesSystemPhotoPicker
+                                    ? 'Selected privately per import'
+                                    : 'Import saved policy images',
+                                style: textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        StatusBadge(
+                          label: _usesSystemPhotoPicker
+                              ? 'System Picker'
+                              : _permissionLabel(_photosStatus),
+                          tone: _usesSystemPhotoPicker
+                              ? StatusBadgeTone.info
+                              : _permissionTone(_photosStatus),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                    CoverCueButton(
+                      label: 'Manage Permissions',
+                      icon: Icons.security_rounded,
+                      variant: CoverCueButtonVariant.secondary,
+                      onPressed: () async {
+                        final service = ref.read(permissionServiceProvider);
+                        final result =
+                            await service.requestScannerPermissions();
+                        if (!result.cameraGranted &&
+                            result.cameraPermanentlyDenied) {
+                          await service.openSettings();
+                        }
+                        await _loadPermissionStats();
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: AppSpacing.xl),
+              const SectionHeader(title: 'Demo & Setup'),
               const SizedBox(height: AppSpacing.sm),
               CoverCueCard(
                 child: Column(

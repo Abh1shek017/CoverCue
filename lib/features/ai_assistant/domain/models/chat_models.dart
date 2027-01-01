@@ -101,6 +101,7 @@ class ChatMessage {
     required this.createdAt,
     required this.status,
     this.sources = const [],
+    this.followUpQuestions = const [],
     this.evidenceNote,
     this.errorMessage,
   });
@@ -112,6 +113,7 @@ class ChatMessage {
   final DateTime createdAt;
   final ChatMessageStatus status;
   final List<SourceReference> sources;
+  final List<String> followUpQuestions;
   final String? evidenceNote;
   final String? errorMessage;
 
@@ -119,6 +121,7 @@ class ChatMessage {
     String? content,
     ChatMessageStatus? status,
     List<SourceReference>? sources,
+    List<String>? followUpQuestions,
     String? evidenceNote,
     String? errorMessage,
     bool clearError = false,
@@ -131,6 +134,7 @@ class ChatMessage {
         createdAt: createdAt,
         status: status ?? this.status,
         sources: sources ?? this.sources,
+        followUpQuestions: followUpQuestions ?? this.followUpQuestions,
         evidenceNote: evidenceNote ?? this.evidenceNote,
         errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       );
@@ -143,6 +147,7 @@ class ChatMessage {
         'createdAt': createdAt.toIso8601String(),
         'status': status.name,
         'sources': sources.map((s) => s.toJson()).toList(),
+        'followUpQuestions': followUpQuestions,
         'evidenceNote': evidenceNote,
         'errorMessage': errorMessage,
       };
@@ -162,6 +167,11 @@ class ChatMessage {
               ),
             )
             .toList(),
+        followUpQuestions:
+            (json['followUpQuestions'] as List<dynamic>? ?? const [])
+                .map((e) => e.toString())
+                .where((e) => e.trim().isNotEmpty)
+                .toList(),
         evidenceNote: json['evidenceNote'] as String?,
         errorMessage: json['errorMessage'] as String?,
       );
@@ -173,6 +183,7 @@ class AiAnswerResult {
     required this.answer,
     required this.foundEvidence,
     required this.verifiedCitations,
+    this.followUpQuestions = const [],
     this.evidenceNote,
     this.discardedCitationCount = 0,
   });
@@ -180,6 +191,7 @@ class AiAnswerResult {
   final String answer;
   final bool foundEvidence;
   final List<SourceReference> verifiedCitations;
+  final List<String> followUpQuestions;
   final String? evidenceNote;
   final int discardedCitationCount;
 }

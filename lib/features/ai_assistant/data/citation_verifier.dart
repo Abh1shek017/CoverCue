@@ -30,6 +30,20 @@ class CitationVerifier {
     final claimedEvidence = (decoded['foundEvidence'] as bool?) ?? false;
     final evidenceNote = (decoded['evidenceNote'] as String?)?.trim();
     final rawCitations = decoded['citations'] as List<dynamic>? ?? const [];
+    final rawFollowUps =
+        decoded['followUpQuestions'] as List<dynamic>? ?? const [];
+
+    final followUps = <String>[];
+    final seenFollowUps = <String>{};
+    for (final q in rawFollowUps) {
+      final text = q.toString().trim();
+      if (text.isEmpty || text.length > 90) continue;
+      final key = text.toLowerCase();
+      if (seenFollowUps.add(key)) {
+        followUps.add(text);
+        if (followUps.length >= 3) break;
+      }
+    }
 
     final chunkMap = {for (final c in retrievedChunks) c.id: c};
     final verified = <SourceReference>[];
@@ -94,6 +108,7 @@ class CitationVerifier {
               : 'I could not find enough supporting text in this document to answer that reliably.'),
       foundEvidence: hasValidEvidence,
       verifiedCitations: verified,
+      followUpQuestions: followUps,
       evidenceNote: resolvedNote,
       discardedCitationCount: discarded,
     );

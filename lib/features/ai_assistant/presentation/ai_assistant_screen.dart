@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -19,7 +20,8 @@ import '../domain/models/chat_models.dart';
 import 'source_references_sheet.dart';
 
 /// Screen 7: Document-scoped AI Assistant chat with verified citations,
-/// suggested questions, honest offline/unconfigured states, and retry support.
+/// suggested questions, post-answer copy + follow-up chips, auto-scroll to
+/// latest message on open, and a scroll-to-bottom button when scrolled up.
 class AiAssistantScreen extends ConsumerStatefulWidget {
   const AiAssistantScreen({
     required this.documentId,
@@ -35,6 +37,8 @@ class AiAssistantScreen extends ConsumerStatefulWidget {
 class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
   final _inputController = TextEditingController();
   final _scrollController = ScrollController();
+  bool _showScrollToBottom = false;
+  bool _didInitialScroll = false;
 
   static const List<String> _suggestedQuestions = [
     'What is the total sum insured or coverage limit?',
@@ -46,17 +50,49 @@ class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
   @override
   void initState() {
     super.initState();
+    _scrollController.addListener(_onScroll);
     Future.microtask(() {
       if (!mounted) return;
-      ref.read(chatControllerProvider.notifier).loadForDocument(widget.documentId);
+      ref
+          .read(chatControllerProvider.notifier)
+          .loadForDocument(widget.documentId);
+      _jumpToBottomSoon();
     });
   }
 
   @override
   void dispose() {
+    _scrollController.removeListener(_onScroll);
     _inputController.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    final distanceFromBottom =
+        _scrollController.position.maxScrollExtent - _scrollController.offset;
+    final shouldShow = distanceFromBottom > 140;
+    if (shouldShow != _showScrollToBottom) {
+      setState(() => _showScrollToBottom = shouldShow);
+    }
+  }
+
+  void _jumpToBottomSoon() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+      _didInitialScroll = true;
+    });
+  }
+
+  void _scrollToBottom() {
+    if (!_scrollController.hasClients) return;
+    _scrollController.animateTo(
+      _scrollController.position.maxScrollExtent,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOut,
+    );
   }
 
   Future<void> _send([String? preset]) async {
@@ -68,18 +104,12 @@ class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
           documentId: widget.documentId,
           rawQuestion: text,
         );
-    ref.read(syncCoordinatorProvider.notifier).refreshCounts();
+    final sync = ref.read(syncCoordinatorProvider.notifier);
+    sync.refreshCounts();
+    sync.triggerSync();
 
     if (!mounted) return;
-    Future.delayed(const Duration(milliseconds: 120), () {
-      if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 240),
-          curve: Curves.easeOut,
-        );
-      }
-    });
+    Future.delayed(const Duration(milliseconds: 120), _scrollToBottom);
   }
 
   @override
@@ -90,10 +120,13 @@ class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
         ref.watch(documentRepositoryProvider).getDocument(widget.documentId);
     final chatState = ref.watch(chatControllerProvider)[widget.documentId];
     final isOnline = ref.watch(networkStatusProvider).value ?? false;
-    final firebase = ref.watch(firebaseBootstrapProvider);
 
     final messages = chatState?.messages ?? const <ChatMessage>[];
     final isSending = chatState?.isSending ?? false;
+
+    if (!_didInitialScroll && messages.isNotEmpty) {
+      _jumpToBottomSoon();
+    }
 
     if (doc == null) {
       return Scaffold(
@@ -132,33 +165,21 @@ class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
         child: SafeArea(
           child: Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: AppSpacing.pagePadding,
-                  vertical: AppSpacing.xs,
-                ),
-                child: Wrap(
-                  spacing: AppSpacing.sm,
-                  runSpacing: AppSpacing.xs,
-                  children: [
-                    StatusBadge(
-                      label: isOnline ? 'Online' : 'Waiting for connection',
-                      tone: isOnline
-                          ? StatusBadgeTone.success
-                          : StatusBadgeTone.warning,
-                      icon: isOnline
-                          ? Icons.wifi_rounded
-                          : Icons.wifi_off_rounded,
+              if (!isOnline)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.pagePadding,
+                    vertical: AppSpacing.xs,
+                  ),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: StatusBadge(
+                      label: 'Waiting for connection',
+                      tone: StatusBadgeTone.warning,
+                      icon: Icons.wifi_off_rounded,
                     ),
-                    StatusBadge(
-                      label: firebase.statusLabel,
-                      tone: firebase.isConfigured
-                          ? StatusBadgeTone.success
-                          : StatusBadgeTone.info,
-                    ),
-                  ],
+                  ),
                 ),
-              ),
               const SyncStatusBanner(),
               Expanded(
                 child: messages.isEmpty
@@ -188,7 +209,10 @@ class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
                             ),
                           ),
                           const SizedBox(height: AppSpacing.lg),
-                          Text('Suggested questions', style: textTheme.labelMedium),
+                          Text(
+                            'Suggested questions',
+                            style: textTheme.labelMedium,
+                          ),
                           const SizedBox(height: AppSpacing.sm),
                           for (final q in _suggestedQuestions) ...[
                             CoverCueCard(
@@ -211,27 +235,63 @@ class _AiAssistantScreenState extends ConsumerState<AiAssistantScreen> {
                           ],
                         ],
                       )
-                    : ListView.separated(
-                        controller: _scrollController,
-                        padding: const EdgeInsets.all(AppSpacing.pagePadding),
-                        itemCount: messages.length + (isSending ? 1 : 0),
-                        separatorBuilder: (_, _) =>
-                            const SizedBox(height: AppSpacing.md),
-                        itemBuilder: (context, index) {
-                          if (index == messages.length) {
-                            return const _ThinkingBubble();
-                          }
-                          final message = messages[index];
-                          return _MessageBubble(
-                            message: message,
-                            onRetry: () => ref
-                                .read(chatControllerProvider.notifier)
-                                .retryMessage(
-                                  documentId: widget.documentId,
-                                  failedMessage: message,
+                    : Stack(
+                        children: [
+                          ListView.separated(
+                            controller: _scrollController,
+                            padding:
+                                const EdgeInsets.all(AppSpacing.pagePadding),
+                            itemCount: messages.length + (isSending ? 1 : 0),
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(height: AppSpacing.md),
+                            itemBuilder: (context, index) {
+                              if (index == messages.length) {
+                                return const _ThinkingBubble();
+                              }
+                              final message = messages[index];
+                              final isLatestAssistant =
+                                  message.role == ChatRole.assistant &&
+                                      index == messages.length - 1;
+                              return _MessageBubble(
+                                message: message,
+                                showFollowUps: isLatestAssistant && !isSending,
+                                onSelectFollowUp: _send,
+                                onRetry: () => ref
+                                    .read(chatControllerProvider.notifier)
+                                    .retryMessage(
+                                      documentId: widget.documentId,
+                                      failedMessage: message,
+                                    ),
+                              );
+                            },
+                          ),
+                          if (_showScrollToBottom)
+                            Positioned(
+                              right: AppSpacing.pagePadding,
+                              bottom: AppSpacing.sm,
+                              child: Material(
+                                color: colors.buttonBackground,
+                                shape: const CircleBorder(),
+                                elevation: 3,
+                                child: InkWell(
+                                  customBorder: const CircleBorder(),
+                                  onTap: _scrollToBottom,
+                                  child: Tooltip(
+                                    message: 'Scroll to latest',
+                                    child: SizedBox(
+                                      width: 40,
+                                      height: 40,
+                                      child: Icon(
+                                        Icons.arrow_downward_rounded,
+                                        size: 20,
+                                        color: colors.buttonForeground,
+                                      ),
+                                    ),
+                                  ),
                                 ),
-                          );
-                        },
+                              ),
+                            ),
+                        ],
                       ),
               ),
               Padding(
@@ -278,10 +338,20 @@ class _MessageBubble extends StatelessWidget {
   const _MessageBubble({
     required this.message,
     required this.onRetry,
+    this.showFollowUps = false,
+    this.onSelectFollowUp,
   });
 
   final ChatMessage message;
   final VoidCallback onRetry;
+  final bool showFollowUps;
+  final ValueChanged<String>? onSelectFollowUp;
+
+  String _formatCopyText() {
+    if (message.sources.isEmpty) return message.content;
+    final src = message.sources.first;
+    return '${message.content}\n\nSource: ${src.documentTitle}, Page ${src.pageNumber}';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -380,7 +450,76 @@ class _MessageBubble extends StatelessWidget {
                 const SizedBox(height: AppSpacing.xs),
                 SourceReferenceCard(reference: message.sources.first),
               ],
+              if (message.status == ChatMessageStatus.completed) ...[
+                const SizedBox(height: AppSpacing.xs),
+                Row(
+                  children: [
+                    TextButton.icon(
+                      onPressed: () {
+                        Clipboard.setData(
+                          ClipboardData(text: _formatCopyText()),
+                        );
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Answer copied to clipboard.'),
+                          ),
+                        );
+                      },
+                      style: TextButton.styleFrom(
+                        minimumSize: Size.zero,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 4,
+                        ),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        foregroundColor: colors.textMuted,
+                      ),
+                      icon: const Icon(Icons.copy_rounded, size: 15),
+                      label: const Text('Copy'),
+                    ),
+                  ],
+                ),
+              ],
+              if (showFollowUps && message.followUpQuestions.isNotEmpty) ...[
+                const SizedBox(height: AppSpacing.sm),
+                Wrap(
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.xs,
+                  children: [
+                    for (final q in message.followUpQuestions)
+                      ActionChip(
+                        label: Text(
+                          q,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        backgroundColor:
+                            colors.highlight.withValues(alpha: 0.35),
+                        side: BorderSide(
+                          color: colors.secondary.withValues(alpha: 0.4),
+                        ),
+                        labelStyle: textTheme.labelSmall?.copyWith(
+                          color: colors.textPrimary,
+                        ),
+                        onPressed: onSelectFollowUp == null
+                            ? null
+                            : () => onSelectFollowUp!(q),
+                      ),
+                  ],
+                ),
+              ],
               if (message.status == ChatMessageStatus.failed) ...[
+                if (message.errorMessage != null &&
+                    message.errorMessage!.isNotEmpty &&
+                    message.errorMessage != message.content) ...[
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    message.errorMessage!,
+                    style: textTheme.labelSmall?.copyWith(
+                      color: colors.danger,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: AppSpacing.sm),
                 TextButton.icon(
                   onPressed: onRetry,
