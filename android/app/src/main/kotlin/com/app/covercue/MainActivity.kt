@@ -1,4 +1,4 @@
-package com.covercue.app.covercue
+package com.app.covercue
 
 import io.flutter.embedding.android.FlutterActivity
 
