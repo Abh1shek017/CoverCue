@@ -104,7 +104,7 @@ flutter run
 
 ### What I Would Improve With More Time
 
-- **Vector/hybrid semantic retrieval (on-device embeddings):** Combine BM25 lexical matching with lightweight embeddings to handle paraphrased questions (e.g., *"what if I'm hospitalized overseas?"* matching *"International travel treatment"*).
+- **Better handling of paraphrased questions:** Right now passage search matches exact keywords. Adding simple synonym matching would help when a user asks the same thing in different words (e.g., *"hospital stay overseas"* matching *"international treatment"*).
 - **Multi-document Q&A:** Allow asking comparison questions across multiple policies (e.g., Health vs. Top-Up coverage limits) while keeping citations clearly scoped per document.
 - **Interactive highlight scroll-to-region & zoom:** Automatically pan and gently zoom the `InteractiveViewer` directly onto the highlighted clause on tall dense pages when opening a citation.
 - **PDF export & client-ready sharing:** Export a clean summary card (plain-language answer + cropped highlighted snippet + disclaimer) for WhatsApp/email.
