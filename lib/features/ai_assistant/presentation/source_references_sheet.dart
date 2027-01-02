@@ -52,7 +52,7 @@ class SourceReferenceCard extends StatelessWidget {
                 child: Text(
                   'Page ${reference.pageNumber}',
                   style: textTheme.labelSmall?.copyWith(
-                    color: const Color(0xFF1E1A18),
+                    color: colors.textPrimary,
                     fontWeight: FontWeight.w700,
                   ),
                 ),

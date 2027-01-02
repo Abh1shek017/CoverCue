@@ -396,10 +396,14 @@ class _DocumentDetailScreenState extends ConsumerState<DocumentDetailScreen>
                           () => _selectedPageNumber = page.pageNumber,
                         ),
                         selectedColor: colors.highlight,
-                        labelStyle: textTheme.labelMedium?.copyWith(
+                        checkmarkColor: colors.textPrimary,
+                        side: BorderSide(
                           color: selected
-                              ? const Color(0xFF1E1A18)
-                              : colors.textPrimary,
+                              ? colors.secondary.withValues(alpha: 0.7)
+                              : colors.border,
+                        ),
+                        labelStyle: textTheme.labelMedium?.copyWith(
+                          color: colors.textPrimary,
                         ),
                       );
                     },

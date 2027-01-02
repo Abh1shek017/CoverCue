@@ -194,10 +194,14 @@ class _DocumentsLibraryScreenState
                         label: const Text('All'),
                         selected: _selectedCategory == null,
                         selectedColor: colors.highlight,
-                        labelStyle: textTheme.labelMedium?.copyWith(
+                        checkmarkColor: colors.textPrimary,
+                        side: BorderSide(
                           color: _selectedCategory == null
-                              ? const Color(0xFF1E1A18)
-                              : colors.textPrimary,
+                              ? colors.secondary.withValues(alpha: 0.7)
+                              : colors.border,
+                        ),
+                        labelStyle: textTheme.labelMedium?.copyWith(
+                          color: colors.textPrimary,
                         ),
                         onSelected: (_) =>
                             setState(() => _selectedCategory = null),
@@ -210,10 +214,14 @@ class _DocumentsLibraryScreenState
                           label: Text(type.label),
                           selected: _selectedCategory == type,
                           selectedColor: colors.highlight,
-                          labelStyle: textTheme.labelMedium?.copyWith(
+                          checkmarkColor: colors.textPrimary,
+                          side: BorderSide(
                             color: _selectedCategory == type
-                                ? const Color(0xFF1E1A18)
-                                : colors.textPrimary,
+                                ? colors.secondary.withValues(alpha: 0.7)
+                                : colors.border,
+                          ),
+                          labelStyle: textTheme.labelMedium?.copyWith(
+                            color: colors.textPrimary,
                           ),
                           onSelected: (_) =>
                               setState(() => _selectedCategory = type),

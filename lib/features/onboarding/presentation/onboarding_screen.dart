@@ -128,7 +128,7 @@ class _FeatureRow extends StatelessWidget {
             color: colors.highlight.withValues(alpha: 0.4),
             borderRadius: BorderRadius.circular(11),
           ),
-          child: Icon(icon, size: 20, color: const Color(0xFF1E1A18)),
+          child: Icon(icon, size: 20, color: colors.textPrimary),
         ),
         const SizedBox(width: AppSpacing.md),
         Expanded(
